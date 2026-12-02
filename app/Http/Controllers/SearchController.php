@@ -4,33 +4,36 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Services\Summary;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 /**
- * `GET /search?q=&type=&category_id=&min=&max=&from=&to=&page=`: the expenses, incomes and transfers of the user across all the
+ * `GET /search?q=&type=&category_id=&min=&max=&from=&to=&page=`: the expenses, incomes, transfers and debts of the user across all the
  * months, one row per record (an expense in instalments comes once, with its total, its monthly share and the first and last
  * billing months, not once per month), newest billing month first, 50 a page. Read only; anything that is not valid is `400 "error"`.
  *
  * - `q`: every word must be in the description, the category (name or alias), the source (and the other account of a transfer) or the
  *   amount, whatever the case or the accents.
- * - `type`: a comma separated list of `expenses` (neither in instalments nor recurring), `instalments`, `recurring`, `incomes` and `transfers` (all by default).
- * - `category_id`: only expenses (incomes and transfers have no category).
- * - `min`, `max`: pesos, converted with the user's rates, only for expenses (instalments included), against the amount of the purchase;
+ * - `type`: a comma separated list of `expenses` (neither in instalments, recurring nor paying a debt), `instalments`, `recurring`, `incomes`, `transfers`
+ *   and `debts` (the debts and the expenses that pay them; all by default).
+ * - `category_id`: only expenses and debts (incomes and transfers have no category).
+ * - `min`, `max`: pesos, converted with the user's rates, only for expenses (instalments included) and debts, against the amount of the purchase;
  *   an expense in a currency with no rate cannot be compared and stays.
  * - `from`, `to`: `YYYY-MM-DD`, against the date of the record.
  *
- * Each row has `type` (`expense`, `income`, `transfer`), `id`, `date`, `description`, `amount`, `received_amount`, `currency`,
- * `category_id`, `category_name`, `category_alias`, `source_id`, `source_name` (the origin of a transfer) and `to_source_id`,
+ * Each row has `type` (`expense`, `income`, `transfer`, `debt`), `id`, `date`, `description`, `amount`, `received_amount`, `currency`,
+ * `category_id`, `category_name`, `category_alias`, `source_id`, `source_name` (the origin of a transfer; a debt has no source) and `to_source_id`,
  * `to_source_name` (transfers), `instalments`, `monthly_share`, `next`, `recurs_every` and `ends_on` (a recurring expense: one row, its rule), `period`
- * (`YYYY-MM`, where it is first billed) and `period_last`.
+ * (`YYYY-MM`, where it is first billed) and `period_last`. An expense that pays a debt has its `debt_id` and the `person` of the debt, and a
+ * debt (`type` `debt`) has its `person`, `paid` and `pending` (pesos, as of the current month) and its calendar month as `period`.
  */
 class SearchController extends Controller
 {
   const PER_PAGE = 50;
 
-  const TYPES = ["expenses", "instalments", "recurring", "incomes", "transfers"];
+  const TYPES = ["expenses", "instalments", "recurring", "incomes", "transfers", "debts"];
 
   /** Lowercase text without the accents of Spanish, to compare with what is typed whatever the case or the accents. */
   const FOLD = "translate(lower(%s), 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunaeiouun')";
@@ -54,8 +57,10 @@ class SearchController extends Controller
       [...$bindings, ...$whereBindings, self::PER_PAGE, $offset],
     );
 
+    $debts = $this->debtState($user, $rows);
+
     return [
-      "data" => array_map(fn($row) => $this->row($row), $rows),
+      "data" => array_map(fn($row) => $this->row($row, $debts), $rows),
       "page" => $filters["page"],
       "per_page" => self::PER_PAGE,
       "total" => $total,
@@ -138,29 +143,37 @@ class SearchController extends Controller
         null::numeric as received_amount, s.currency::text as currency, e.category_id::bigint as category_id, c.name::text as category_name,
         c.alias::text as category_alias, s.id::bigint as source_id, s.name::text as source_name, null::bigint as to_source_id,
         null::text as to_source_name, e.instalments::int as instalments, e.next as next,
-        e.recurs_every::int as recurs_every, e.ends_on as ends_on, s.cutoff::int as cutoff,
+        e.recurs_every::int as recurs_every, e.ends_on as ends_on, s.cutoff::int as cutoff, e.debt_id::bigint as debt_id, d.person::text as person,
         {$month($effective, 's.cutoff')} as period,
         case when e.instalments is null then null else {$month("$effective + interval '1 month' * (e.instalments - 1)", 's.cutoff')} end as period_last,
         $pesos as pesos,
-        {$text('e.description', 'c.name', 'c.alias', 's.name', 'e.amount::text', "to_char(e.amount, 'FM999999990.00')")} as haystack
-      from expenses e join sources s on s.id = e.source_id left join categories c on c.id = e.category_id
+        {$text('e.description', 'c.name', 'c.alias', 's.name', 'd.person', 'e.amount::text', "to_char(e.amount, 'FM999999990.00')")} as haystack
+      from expenses e join sources s on s.id = e.source_id left join categories c on c.id = e.category_id left join debts d on d.id = e.debt_id
       where s.user_id = ?";
 
     $incomes = "select 'income', i.id::bigint, i.date, i.description::text, i.amount::numeric, null::numeric, s.currency::text, null::bigint,
-        null::text, null::text, s.id::bigint, s.name::text, null::bigint, null::text, null::int, false, null::int, null::date, null::int,
+        null::text, null::text, s.id::bigint, s.name::text, null::bigint, null::text, null::int, false, null::int, null::date, null::int, null::bigint, null::text,
         {$month('i.date', 's.cutoff')}, null::text, null::numeric,
         {$text('i.description', 's.name', 'i.amount::text', "to_char(i.amount, 'FM999999990.00')")}
       from incomes i join sources s on s.id = i.source_id
       where s.user_id = ?";
 
     $transfers = "select 'transfer', t.id::bigint, t.date, t.description::text, t.amount::numeric, t.received_amount::numeric, f.currency::text, null::bigint,
-        null::text, null::text, f.id::bigint, f.name::text, d.id::bigint, d.name::text, null::int, false, null::int, null::date, null::int,
+        null::text, null::text, f.id::bigint, f.name::text, d.id::bigint, d.name::text, null::int, false, null::int, null::date, null::int, null::bigint, null::text,
         to_char(t.date, 'YYYY-MM'), null::text, null::numeric,
         {$text('t.description', 'f.name', 'd.name', 't.amount::text', "to_char(t.amount, 'FM999999990.00')")}
       from transfers t join sources f on f.id = t.from_source_id join sources d on d.id = t.to_source_id
       where f.user_id = ? and d.user_id = ?";
 
-    return ["$expenses union all $incomes union all $transfers", [...$rateBindings, $user->id, $user->id, $user->id, $user->id]];
+    // A debt has no source, no cutoff and no instalments: it falls in the calendar month of its date, and it is in pesos.
+    $debts = "select 'debt', d.id::bigint, d.date, d.description::text, d.amount::numeric, null::numeric, d.currency::text, d.category_id::bigint,
+        c.name::text, c.alias::text, null::bigint, null::text, null::bigint, null::text, null::int, false, null::int, null::date, null::int, d.id::bigint, d.person::text,
+        to_char(d.date, 'YYYY-MM'), null::text, 1::numeric,
+        {$text('d.description', 'c.name', 'c.alias', 'd.person', 'd.amount::text', "to_char(d.amount, 'FM999999990.00')")}
+      from debts d left join categories c on c.id = d.category_id
+      where d.user_id = ?";
+
+    return ["$expenses union all $incomes union all $transfers union all $debts", [...$rateBindings, $user->id, $user->id, $user->id, $user->id, $user->id]];
   }
 
   /** The `where` of the filters over the records, and its bindings. */
@@ -169,11 +182,13 @@ class SearchController extends Controller
     $bindings = [];
 
     $kinds = [
-      "expenses" => "(type = 'expense' and instalments is null and recurs_every is null)",
+      "expenses" => "(type = 'expense' and instalments is null and recurs_every is null and debt_id is null)",
       "recurring" => "(type = 'expense' and recurs_every is not null)",
       "instalments" => "(type = 'expense' and instalments is not null)",
       "incomes" => "type = 'income'",
       "transfers" => "type = 'transfer'",
+      // The debts and the expenses that pay them are one type.
+      "debts" => "(type = 'debt' or (type = 'expense' and debt_id is not null))",
     ];
 
     if (count($filters["types"]) < count(self::TYPES)) {
@@ -181,13 +196,13 @@ class SearchController extends Controller
     }
 
     if ($filters["category_id"] !== null) {
-      $where[] = "(type = 'expense' and category_id = ?)";
+      $where[] = "(type in ('expense', 'debt') and category_id = ?)";
       $bindings[] = $filters["category_id"];
     }
 
     foreach (["min" => ">=", "max" => "<="] as $key => $operator) {
       if ($filters[$key] !== null) {
-        $where[] = "(type <> 'expense' or pesos is null or amount * pesos $operator ?)";
+        $where[] = "(type not in ('expense', 'debt') or pesos is null or amount * pesos $operator ?)";
         $bindings[] = $filters[$key];
       }
     }
@@ -207,8 +222,29 @@ class SearchController extends Controller
     return [$where === [] ? "" : "where " . implode(" and ", $where), $bindings];
   }
 
+  /**
+   * What has been paid and what is left of the debts among the rows, as of the current month (or the month of the latest one, if after it):
+   * `[debt id => ['paid' => ..., 'pending' => ...]]`.
+   */
+  private function debtState(User $user, array $rows): array {
+    $dates = array_map(fn($row) => substr((string) $row->date, 0, 10), array_filter($rows, fn($row) => $row->type === "debt"));
+
+    if ($dates === []) {
+      return [];
+    }
+
+    $latest = max(Carbon::now()->format("Y-m-d"), max($dates));
+    $state = [];
+
+    foreach ((new Summary($user))->debtsAsOf(Carbon::parse($latest)->startOfMonth()->format("Y-m-d")) as $row) {
+      $state[$row["debt"]->id] = ["paid" => $row["paid"], "pending" => $row["pending"]];
+    }
+
+    return $state;
+  }
+
   /** A row of the query as the API shows it. */
-  private function row(object $row): array {
+  private function row(object $row, array $debts): array {
     $amount = (float) $row->amount;
 
     return [
@@ -222,7 +258,7 @@ class SearchController extends Controller
       "category_id" => $row->category_id === null ? null : (int) $row->category_id,
       "category_name" => $row->category_name,
       "category_alias" => $row->category_alias,
-      "source_id" => (int) $row->source_id,
+      "source_id" => $row->source_id === null ? null : (int) $row->source_id,
       "source_name" => $row->source_name,
       "to_source_id" => $row->to_source_id === null ? null : (int) $row->to_source_id,
       "to_source_name" => $row->to_source_name,
@@ -231,12 +267,14 @@ class SearchController extends Controller
       "next" => (bool) $row->next,
       "recurs_every" => $row->recurs_every === null ? null : (int) $row->recurs_every,
       "ends_on" => $row->ends_on,
+      "debt_id" => $row->debt_id === null ? null : (int) $row->debt_id,
+      "person" => $row->person,
       "period" => $row->period,
       // An instalment ends in its last period, and a recurring expense that ends has the period of its last charge (one that goes on has none).
       "period_last" => $row->recurs_every !== null && $row->ends_on !== null
         ? Summary::recurringLastPeriod($row->cutoff === null ? null : (int) $row->cutoff, $row->date, (bool) $row->next, (int) $row->recurs_every, $row->ends_on)
         : $row->period_last,
-    ];
+    ] + ($row->type === "debt" ? ["paid" => $debts[$row->id]["paid"] ?? 0.0, "pending" => $debts[$row->id]["pending"] ?? $amount] : []);
   }
 
   /** The same folding as `FOLD` in SQL (not `Str::ascii`, which would erase an emoji alias and leave nothing to search). */

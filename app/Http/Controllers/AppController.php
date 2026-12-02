@@ -114,6 +114,8 @@ class AppController extends Controller
       "expenses" => $expenses,
       "categories" => $categories,
       "summary" => $summary->totals($start),
+      // The debts made this month, which the table shows in a column of their own (a debt has no source).
+      "debts" => $summary->debtsOfMonth($start),
       "range" => $summary->range(),
       // Pesos per unit of every currency with a rate (the base currency, always 1, is left out).
       "rates" => (object) array_diff_key($summary->rates(), [Summary::baseCurrency() => 1]),

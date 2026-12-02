@@ -33,6 +33,9 @@ class Summary
   /** @var array<string, array<int, float>> month start => what the recurring expenses bill by source, so each month is queried once */
   private array $recurringBilled = [];
 
+  /** @var array<string, array<int, float>> month start => what the expenses that pay debts bill by source, so each month is queried once */
+  private array $debtPaid = [];
+
   /** @var array<string, array<int, float>> month start => budget incomes by source, so each month is queried once */
   private array $budgetIncomes = [];
 
@@ -355,6 +358,8 @@ class Summary
       "spent" => $this->toBase($this->spentBySource($start)),
       // What the recurring expenses bill this month: already part of `spent`, which it breaks down like the instalments.
       "recurring" => $this->toBase($this->recurringBilledBySource($start)),
+      // What the expenses that pay debts bill this month: also part of `spent`, which it breaks down like `recurring`.
+      "debt_payments" => $this->toBase($this->debtPaymentsBySource($start)),
       "income" => $this->toBase($this->incomeBySource($start, $start)),
       "cash" => null,
       "debt" => null,
@@ -423,6 +428,22 @@ class Summary
       "paid" => round($paid[$debt->id] ?? 0.0, 2),
       "pending" => round(max(0.0, $debt->amount - ($paid[$debt->id] ?? 0.0)), 2),
     ])->values()->all();
+  }
+
+  /**
+   * The debts made in the calendar month starting at `$start`, newest first, as the table of the month shows them: the debt with `paid` and
+   * `pending` as of that month (see `debtsAsOf()`).
+   *
+   * @return array<int, array<string, mixed>>
+   */
+  public function debtsOfMonth(string $start): array {
+    $first = Carbon::parse($start)->startOfMonth()->toDateString();
+
+    return collect($this->debtsAsOf($start))
+    ->filter(fn(array $row) => substr((string) $row["debt"]->date, 0, 10) >= $first)
+    ->sortBy([[fn(array $a, array $b) => strcmp(substr((string) $b["debt"]->date, 0, 10), substr((string) $a["debt"]->date, 0, 10)), "asc"], [fn(array $a, array $b) => $b["debt"]->id <=> $a["debt"]->id, "asc"]])
+    ->map(fn(array $row) => $row["debt"]->toArray() + ["paid" => $row["paid"], "pending" => $row["pending"]])
+    ->values()->all();
   }
 
   /** What is still owed to people as of the month starting at `$start`, in pesos (see `debtsAsOf()`). */
@@ -661,6 +682,23 @@ class Summary
     ->whereNotNull("expenses.recurs_every");
 
     return $this->recurringBilled[$start] = self::billedIn($query, $start)
+    ->selectRaw("expenses.source_id as source_id, coalesce(sum(expenses.amount::numeric), 0) as total")
+    ->groupBy("expenses.source_id")
+    ->pluck("total", "source_id")->all();
+  }
+
+  /** What the expenses that pay debts bill in the period starting at `$start` (id => amount in the source's currency). */
+  private function debtPaymentsBySource(string $start): array {
+    if (array_key_exists($start, $this->debtPaid)) {
+      return $this->debtPaid[$start];
+    }
+
+    $query = Expense::query()
+    ->join("sources", "sources.id", "expenses.source_id")
+    ->where("sources.user_id", $this->user->id)
+    ->whereNotNull("expenses.debt_id");
+
+    return $this->debtPaid[$start] = self::billedIn($query, $start)
     ->selectRaw("expenses.source_id as source_id, coalesce(sum(expenses.amount::numeric), 0) as total")
     ->groupBy("expenses.source_id")
     ->pluck("total", "source_id")->all();

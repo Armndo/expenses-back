@@ -122,6 +122,73 @@ describe("what is left of a debt", function () {
   });
 });
 
+describe("what the debts are paid with in the month", function () {
+  it("is what the expenses that pay debts bill in the month, already inside spent", function () {
+    $debt = gpuDebt($this->user);
+    Expense::factory()->for($this->bank)->on("2026-11-27")->create(["amount" => 2495.23, "debt_id" => $debt->id]);
+    Expense::factory()->for($this->bank)->on("2026-12-20")->create(["amount" => 2595.23, "debt_id" => $debt->id]);
+    Expense::factory()->for($this->bank)->on("2026-11-28")->create(["amount" => 100]); // not a payment
+
+    $november = debtSummary($this, "2026-11");
+
+    expect($november["debt_payments"])->toBe(2495.23)
+      ->and($november["spent"])->toBe(2595.23)
+      ->and(debtSummary($this, "2026-12")["debt_payments"])->toBe(2595.23)
+      ->and(debtSummary($this, "2026-10")["debt_payments"])->toBe(0);
+  });
+
+  it("goes by the period of the source of the payment and converts a source in dollars", function () {
+    $debt = gpuDebt($this->user, ["amount" => 5000]);
+    Expense::factory()->for($this->card)->on("2026-12-10")->create(["amount" => 400, "debt_id" => $debt->id]); // cutoff 15: November's period
+    Expense::factory()->for($this->dollars)->on("2026-11-20")->create(["amount" => 10, "debt_id" => $debt->id]);
+
+    expect(debtSummary($this, "2026-11")["debt_payments"])->toBe(600)
+      ->and(debtSummary($this, "2026-12")["debt_payments"])->toBe(0);
+  });
+
+  it("is in every month of /history", function () {
+    $debt = gpuDebt($this->user);
+    Expense::factory()->for($this->bank)->on("2026-11-27")->create(["amount" => 2495.23, "debt_id" => $debt->id]);
+
+    $months = collect($this->getJson("/history")->assertOk()->json("months"))->keyBy("month");
+
+    expect($months["2026-11-01"]["debt_payments"])->toBe(2495.23)->and($months["2026-12-01"]["debt_payments"])->toBe(0);
+  });
+});
+
+describe("the debts of the month in /data", function () {
+  it("has the debts made in the month, newest first, with what is paid and left as of that month", function () {
+    $gpu = gpuDebt($this->user);
+    $ana = Debt::factory()->for($this->user)->of("Ana", 800, "2026-11-25")->create(["description" => "dinner"]);
+    Debt::factory()->for($this->user)->of("Beto", 300, "2026-10-30")->create();
+    Debt::factory()->of("Other", 999, "2026-11-12")->create(); // someone else's
+    Expense::factory()->for($this->bank)->on("2026-11-27")->create(["amount" => 2495.23, "debt_id" => $gpu->id]);
+    Expense::factory()->for($this->bank)->on("2026-12-20")->create(["amount" => 2595.23, "debt_id" => $gpu->id]);
+
+    $november = $this->getJson("/data?date=2026-11-01")->assertOk()->json("debts");
+
+    expect(array_column($november, "person"))->toBe(["Ana", "Larry"])
+      ->and($november[1])->toMatchArray(["id" => $gpu->id, "amount" => 15571.35, "date" => "2026-11-10", "paid" => 2495.23, "pending" => 13076.12])
+      ->and($november[0])->toMatchArray(["id" => $ana->id, "description" => "dinner", "paid" => 0, "pending" => 800]);
+    expect(array_keys($november[0]))->not->toContain("user_id")->not->toContain("created_at");
+  });
+
+  it("shows the state of the debt of that month, not of today", function () {
+    $gpu = gpuDebt($this->user);
+    Expense::factory()->for($this->bank)->on("2026-12-20")->create(["amount" => 2595.23, "debt_id" => $gpu->id]);
+
+    expect($this->getJson("/data?date=2026-11-01")->json("debts.0.pending"))->toBe(15571.35);
+  });
+
+  it("is empty in the months without debts, and only in the month of the date", function () {
+    gpuDebt($this->user);
+
+    expect($this->getJson("/data?date=2026-10-01")->json("debts"))->toBe([])
+      ->and($this->getJson("/data?date=2026-12-01")->json("debts"))->toBe([])
+      ->and($this->getJson("/data?date=2026-11-01")->json("debts"))->toHaveCount(1);
+  });
+});
+
 describe("the balance", function () {
   it("subtracts what is left of the debts", function () {
     $before = debtSummary($this, "2026-11");
@@ -180,13 +247,13 @@ describe("what a debt does not touch", function () {
     return $user;
   }
 
-  /** The money of a month as /data says it, without what is the debt's own. */
+  /** The money of a month as /data says it, without what is the debt's own (what it subtracts and the part of `spent` that pays it). */
   function debtMoney($test, User $user, string $month): array {
     Passport::actingAs($user);
     $data = $test->getJson("/data?date=$month-01")->assertOk()->json();
 
     return [
-      "summary" => collect($data["summary"])->except(["total_money", "pending_debts"])->all(),
+      "summary" => collect($data["summary"])->except(["total_money", "pending_debts", "debt_payments"])->all(),
       "sources" => collect($data["expenses"])->mapWithKeys(fn($s) => [$s["name"] => [$s["balance"], $s["previous_balance"]]])->all(),
       "categories" => collect($data["categories"])->mapWithKeys(fn($c) => [$c["name"] => [$c["expenses_count"], $c["expenses_sum_amount"]]])->all(),
     ];
@@ -213,8 +280,8 @@ describe("what a debt does not touch", function () {
     $theirs = collect($this->getJson("/history")->assertOk()->json("months"))->keyBy("month");
 
     foreach ($mine as $month => $row) {
-      expect(collect($row)->except(["total_money", "pending_debts"])->all())
-        ->toEqual(collect($theirs[$month])->except(["total_money", "pending_debts"])->all(), "the month $month");
+      expect(collect($row)->except(["total_money", "pending_debts", "debt_payments"])->all())
+        ->toEqual(collect($theirs[$month])->except(["total_money", "pending_debts", "debt_payments"])->all(), "the month $month");
 
       // The only difference in the balance is what is left of the debt.
       if ($row["total_money"] !== null) {
