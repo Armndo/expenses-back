@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Controllers\Concerns\ChecksCategories;
 use App\Models\Expense;
 use App\Models\Source;
 use App\Services\Summary;
@@ -14,6 +15,8 @@ use Illuminate\Support\Facades\DB;
 
 class ExpenseController extends Controller
 {
+  use ChecksCategories;
+
   public function store(Request $request) {
     $user = User::find(Auth::user()->id);
     $source = $user->sources()
@@ -21,13 +24,13 @@ class ExpenseController extends Controller
     ->first();
 
     // A disabled source takes no new movements, and the category must be the user's and not disabled.
-    if (!$source || $source->disabled || !$this->categoryAllowed($user, $request->category_id, null) || !$this->recurrenceAllowed($request, null)) {
+    if (!$source || $source->disabled || !$this->categoryAllowed($user, $request->category_id, null) || !$this->recurrenceAllowed($request, null) || !$this->debtAllowed($request, $user, null)) {
       return response()->json("error", 400);
     }
 
     try {
       $expense = $source->expenses()
-      ->create($request->only("date", "next", "amount", "description", "category_id", "instalments", "recurs_every", "ends_on"));
+      ->create($request->only("date", "next", "amount", "description", "category_id", "instalments", "recurs_every", "ends_on", "debt_id"));
     } catch (Exception $e) {
       return response()->json("error", 400);
     }
@@ -75,12 +78,12 @@ class ExpenseController extends Controller
       return response()->json("error", 400);
     }
 
-    if (!$this->recurrenceAllowed($request, $expense)) {
+    if (!$this->recurrenceAllowed($request, $expense) || !$this->debtAllowed($request, $user, $expense)) {
       return response()->json("error", 400);
     }
 
     try {
-      $expense->fill($request->only("date", "next", "amount", "description", "instalments", "recurs_every", "ends_on", "category_id", "source_id"));
+      $expense->fill($request->only("date", "next", "amount", "description", "instalments", "recurs_every", "ends_on", "category_id", "source_id", "debt_id"));
       $expense->save();
     } catch (Exception $e) {
       return response()->json("error", 400);
@@ -216,18 +219,25 @@ class ExpenseController extends Controller
     return true;
   }
 
-  /** A real date written as `YYYY-MM-DD`. */
-  private function validDate(string $date): bool {
-    return preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $p) === 1 && checkdate((int) $p[2], (int) $p[3], (int) $p[1]);
-  }
+  /**
+   * The debt this expense would pay (`debt_id`, null for none): one of the user's, and only a plain expense can pay it (an instalment or a
+   * recurring one bills over several periods, so it cannot be told how much of it has been paid).
+   */
+  private function debtAllowed(Request $request, User $user, ?Expense $current): bool {
+    $value = fn(string $key) => $request->has($key) ? $request->input($key) : $current?->{$key};
+    $debt = $value("debt_id");
 
-  /** No category (`null`), the one the expense already has, or one of the user's that is not disabled. */
-  private function categoryAllowed(User $user, mixed $id, mixed $current): bool {
-    if ($id === null || $id == $current) {
+    if ($debt === null) {
       return true;
     }
 
-    return $user->categories()->where("id", $id)->where("disabled", false)->exists();
+    return filter_var($debt, FILTER_VALIDATE_INT) !== false && $user->debts()->whereKey((int) $debt)->exists()
+      && $value("instalments") === null && $value("recurs_every") === null;
+  }
+
+  /** A real date written as `YYYY-MM-DD`. */
+  private function validDate(string $date): bool {
+    return preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $p) === 1 && checkdate((int) $p[2], (int) $p[3], (int) $p[1]);
   }
 
   /**

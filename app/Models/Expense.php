@@ -21,6 +21,7 @@ class Expense extends Model
     "ends_on",
     "category_id",
     "source_id",
+    "debt_id",
   ];
 
   protected $hidden = [
@@ -42,5 +43,10 @@ class Expense extends Model
 
   public function category() {
     return $this->belongsTo(Category::class);
+  }
+
+  /** The debt this expense pays, if any. */
+  public function debt() {
+    return $this->belongsTo(Debt::class);
   }
 }

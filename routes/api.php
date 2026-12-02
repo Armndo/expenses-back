@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AppController;
 use App\Http\Controllers\CategoryController;
+use App\Http\Controllers\DebtController;
 use App\Http\Controllers\ExpenseController;
 use App\Http\Controllers\HistoryController;
 use App\Http\Controllers\IncomeController;
@@ -31,6 +32,13 @@ Route::middleware("auth:api")->group(function() {
     Route::post("expenses", "store");
     Route::put("expenses/{expense_id}", "update");
     Route::delete("expenses/{expense_id}", "destroy");
+  });
+
+  Route::controller(DebtController::class)->group(function() {
+    Route::get("debts", "index");
+    Route::post("debts", "store");
+    Route::put("debts/{debt_id}", "update");
+    Route::delete("debts/{debt_id}", "destroy");
   });
 
   Route::controller(IncomeController::class)->group(function() {

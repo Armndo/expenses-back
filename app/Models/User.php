@@ -59,6 +59,10 @@ class User extends Authenticatable implements OAuthenticatable
     return $this->hasMany(Category::class);
   }
 
+  public function debts() {
+    return $this->hasMany(Debt::class);
+  }
+
   public function sources() {
     return $this->hasMany(Source::class);
   }

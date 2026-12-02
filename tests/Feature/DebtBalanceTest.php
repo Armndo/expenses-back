@@ -1,0 +1,225 @@
+<?php
+
+use App\Models\Category;
+use App\Models\Debt;
+use App\Models\ExchangeRate;
+use App\Models\Expense;
+use App\Models\Income;
+use App\Models\Setting;
+use App\Models\Source;
+use App\Models\User;
+use Carbon\Carbon;
+use Laravel\Passport\Passport;
+
+/*
+ * A debt (phase 3.10b) is what the user owes to a person for something that person paid for them. It is not an expense and touches
+ * no account: it is paid with ordinary expenses linked to it, which are what count as spending when they are paid, and what is left is
+ * subtracted from the running balance (`total_money`) from the month the debt was made.
+ */
+
+/** The summary of a month of the user acting. */
+function debtSummary($test, string $month): array {
+  return $test->getJson("/data?date=$month-01")->assertOk()->json("summary");
+}
+
+/** A debt of the user for 15,571.35 made on 10 November 2026: a graphics card that Larry paid. */
+function gpuDebt(User $user, array $attributes = []): Debt {
+  return Debt::factory()->for($user)->of("Larry", 15571.35, "2026-11-10")->create($attributes);
+}
+
+beforeEach(function () {
+  config(["expenses.balance_start" => "2026-09-01"]);
+  Carbon::setTestNow("2026-12-01");
+
+  $this->user = User::factory()->create();
+  $this->bank = Source::factory()->for($this->user)->create(["name" => "bank"]);
+  $this->card = Source::factory()->for($this->user)->cutoff(15)->create(["name" => "card 15"]);
+  $this->dollars = Source::factory()->for($this->user)->create(["name" => "dollars", "currency" => "USD"]);
+  ExchangeRate::create(["user_id" => $this->user->id, "currency" => "USD", "rate" => 20]);
+
+  Income::factory()->for($this->bank)->on("2026-09-01")->create(["amount" => 100000, "skip_budget" => true]);
+
+  Passport::actingAs($this->user);
+});
+
+afterEach(fn () => Carbon::setTestNow());
+
+describe("what is left of a debt", function () {
+  it("is the whole amount from the month of the debt, and nothing before it", function () {
+    gpuDebt($this->user);
+
+    expect(debtSummary($this, "2026-10")["pending_debts"])->toBe(0)
+      ->and(debtSummary($this, "2026-11")["pending_debts"])->toBe(15571.35)
+      ->and(debtSummary($this, "2026-12")["pending_debts"])->toBe(15571.35);
+  });
+
+  it("goes down with each payment from the month it is billed in", function () {
+    $debt = gpuDebt($this->user);
+    Expense::factory()->for($this->bank)->on("2026-11-27")->create(["amount" => 2495.23, "debt_id" => $debt->id]);
+    Expense::factory()->for($this->bank)->on("2026-12-20")->create(["amount" => 2595.23, "debt_id" => $debt->id]);
+
+    expect(debtSummary($this, "2026-10")["pending_debts"])->toBe(0)
+      ->and(debtSummary($this, "2026-11")["pending_debts"])->toBe(13076.12)
+      ->and(debtSummary($this, "2026-12")["pending_debts"])->toBe(10480.89);
+  });
+
+  it("counts a payment by the period of its source: a card with cutoff 15 bills the 10th of December in November", function () {
+    $debt = gpuDebt($this->user, ["amount" => 1000]);
+    Expense::factory()->for($this->card)->on("2026-12-10")->create(["amount" => 400, "debt_id" => $debt->id]);
+
+    expect(debtSummary($this, "2026-11")["pending_debts"])->toBe(600)
+      ->and(debtSummary($this, "2026-12")["pending_debts"])->toBe(600);
+  });
+
+  it("counts a payment billed next period one month later", function () {
+    $debt = gpuDebt($this->user, ["amount" => 1000]);
+    Expense::factory()->for($this->bank)->next()->on("2026-11-20")->create(["amount" => 400, "debt_id" => $debt->id]);
+
+    expect(debtSummary($this, "2026-11")["pending_debts"])->toBe(1000)
+      ->and(debtSummary($this, "2026-12")["pending_debts"])->toBe(600);
+  });
+
+  it("converts a payment of a source in dollars with its rate", function () {
+    $debt = gpuDebt($this->user, ["amount" => 1000]);
+    Expense::factory()->for($this->dollars)->on("2026-11-20")->create(["amount" => 10, "debt_id" => $debt->id]);
+
+    expect(debtSummary($this, "2026-11")["pending_debts"])->toBe(800);
+  });
+
+  it("never goes below zero when a debt is paid more than it is", function () {
+    $debt = gpuDebt($this->user, ["amount" => 1000]);
+    Expense::factory()->for($this->bank)->on("2026-11-20")->create(["amount" => 1200, "debt_id" => $debt->id]);
+
+    expect(debtSummary($this, "2026-11")["pending_debts"])->toBe(0);
+  });
+
+  it("adds up the debts and leaves out the ones of other people and the payments that are not linked", function () {
+    $mine = gpuDebt($this->user, ["amount" => 1000]);
+    gpuDebt($this->user, ["amount" => 500, "person" => "Ana"]);
+    Debt::factory()->of("Beto", 9999, "2026-11-01")->create(); // someone else's
+    Expense::factory()->for($this->bank)->on("2026-11-20")->create(["amount" => 300, "debt_id" => $mine->id]);
+    Expense::factory()->for($this->bank)->on("2026-11-21")->create(["amount" => 700]); // not a payment
+
+    expect(debtSummary($this, "2026-11")["pending_debts"])->toBe(1200);
+  });
+
+  it("is null before the balance start, like the rest of the balance", function () {
+    gpuDebt($this->user, ["date" => "2026-07-01"]);
+
+    expect(debtSummary($this, "2026-08")["pending_debts"])->toBeNull();
+  });
+
+  it("is in every month of /history, the ones to come included", function () {
+    $debt = gpuDebt($this->user);
+    Expense::factory()->for($this->bank)->on("2026-11-27")->create(["amount" => 2495.23, "debt_id" => $debt->id]);
+    Expense::factory()->for($this->bank)->recurring()->on("2026-11-05")->create(["amount" => 50]); // the months to come only show up with one that goes on
+
+    $months = collect($this->getJson("/history")->assertOk()->json("months"))->keyBy("month");
+
+    expect($months["2026-10-01"]["pending_debts"])->toBe(0)
+      ->and($months["2026-11-01"]["pending_debts"])->toBe(13076.12)
+      ->and($months["2027-02-01"]["pending_debts"])->toBe(13076.12); // no calendar of payments: it waits for the next one
+  });
+});
+
+describe("the balance", function () {
+  it("subtracts what is left of the debts", function () {
+    $before = debtSummary($this, "2026-11");
+    gpuDebt($this->user);
+    $after = debtSummary($this, "2026-11");
+
+    expect($after["total_money"])->toBe(round($before["total_money"] - 15571.35, 2))
+      ->and($after["cash"])->toBe($before["cash"]);
+  });
+
+  it("drops once, when the debt is made, and stays flat while it is paid", function () {
+    $debt = gpuDebt($this->user);
+    Expense::factory()->for($this->bank)->on("2026-11-27")->create(["amount" => 2495.23, "debt_id" => $debt->id]);
+    Expense::factory()->for($this->bank)->on("2026-12-20")->create(["amount" => 2595.23, "debt_id" => $debt->id]);
+
+    $october = debtSummary($this, "2026-10")["total_money"];
+
+    expect(debtSummary($this, "2026-11")["total_money"])->toBe(round($october - 15571.35, 2))
+      ->and(debtSummary($this, "2026-12")["total_money"])->toBe(round($october - 15571.35, 2));
+  });
+
+  it("is cash minus debt minus instalments minus debts, in every month", function () {
+    $debt = gpuDebt($this->user);
+    Expense::factory()->for($this->card)->on("2026-11-20")->instalments(3)->create(["amount" => 900]);
+    Expense::factory()->for($this->bank)->on("2026-11-27")->create(["amount" => 2495.23, "debt_id" => $debt->id]);
+
+    foreach (["2026-09", "2026-10", "2026-11", "2026-12", "2027-01"] as $month) {
+      $s = debtSummary($this, $month);
+
+      expect($s["total_money"])->toEqualWithDelta($s["cash"] - $s["debt"] - $s["pending_instalments"] - $s["pending_debts"], 0.005, $month);
+    }
+  });
+});
+
+describe("what a debt does not touch", function () {
+  /** A user with the same sources, settings and expenses; the payments are linked to a debt or not. */
+  function debtWorld(bool $withDebt): User {
+    $user = User::factory()->create();
+    Setting::create(["user_id" => $user->id, "balance_start" => "2026-09-01", "budget_start" => "2026-09-01", "monthly_budget" => 20000]);
+    ExchangeRate::create(["user_id" => $user->id, "currency" => "USD", "rate" => 20]);
+
+    $bank = Source::factory()->for($user)->create(["name" => "bank"]);
+    $card = Source::factory()->for($user)->cutoff(15)->create(["name" => "card"]);
+    $dollars = Source::factory()->for($user)->create(["name" => "dollars", "currency" => "USD"]);
+    $category = Category::factory()->for($user)->create(["name" => "Tech"]);
+    $debt = $withDebt ? gpuDebt($user, ["category_id" => $category->id]) : null;
+
+    Income::factory()->for($bank)->on("2026-09-01")->create(["amount" => 100000, "skip_budget" => true]);
+    Expense::factory()->for($bank)->on("2026-09-05")->create(["amount" => 400, "category_id" => $category->id]);
+    Expense::factory()->for($card)->on("2026-10-20")->instalments(3)->create(["amount" => 900]);
+
+    foreach ([[$bank, "2026-11-27", 2495.23], [$card, "2026-12-10", 2595.23], [$bank, "2027-01-05", 2595.23], [$dollars, "2027-02-10", 130]] as [$source, $date, $amount]) {
+      Expense::factory()->for($source)->on($date)->create(["amount" => $amount, "category_id" => $category->id, "debt_id" => $debt?->id]);
+    }
+
+    return $user;
+  }
+
+  /** The money of a month as /data says it, without what is the debt's own. */
+  function debtMoney($test, User $user, string $month): array {
+    Passport::actingAs($user);
+    $data = $test->getJson("/data?date=$month-01")->assertOk()->json();
+
+    return [
+      "summary" => collect($data["summary"])->except(["total_money", "pending_debts"])->all(),
+      "sources" => collect($data["expenses"])->mapWithKeys(fn($s) => [$s["name"] => [$s["balance"], $s["previous_balance"]]])->all(),
+      "categories" => collect($data["categories"])->mapWithKeys(fn($c) => [$c["name"] => [$c["expenses_count"], $c["expenses_sum_amount"]]])->all(),
+    ];
+  }
+
+  it("gives the same spending, positions, budget and categories as the same payments written as plain expenses", function () {
+    $with = debtWorld(true);
+    $without = debtWorld(false);
+
+    for ($month = Carbon::parse("2026-09-01"); $month->lte("2027-04-01"); $month->addMonth()) {
+      $key = $month->format("Y-m");
+
+      expect(debtMoney($this, $with, $key))->toEqual(debtMoney($this, $without, $key), "the month $key");
+    }
+  });
+
+  it("gives the same months in /history, except what the debt itself subtracts", function () {
+    $with = debtWorld(true);
+    $without = debtWorld(false);
+
+    Passport::actingAs($with);
+    $mine = collect($this->getJson("/history")->assertOk()->json("months"))->keyBy("month");
+    Passport::actingAs($without);
+    $theirs = collect($this->getJson("/history")->assertOk()->json("months"))->keyBy("month");
+
+    foreach ($mine as $month => $row) {
+      expect(collect($row)->except(["total_money", "pending_debts"])->all())
+        ->toEqual(collect($theirs[$month])->except(["total_money", "pending_debts"])->all(), "the month $month");
+
+      // The only difference in the balance is what is left of the debt.
+      if ($row["total_money"] !== null) {
+        expect($row["total_money"])->toEqualWithDelta($theirs[$month]["total_money"] - $row["pending_debts"], 0.005, $month);
+      }
+    }
+  });
+});

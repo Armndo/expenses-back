@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Debt;
 use App\Models\Expense;
 use App\Models\Income;
 use App\Models\Transfer;
@@ -34,6 +35,9 @@ class Summary
 
   /** @var array<string, array<int, float>> month start => budget incomes by source, so each month is queried once */
   private array $budgetIncomes = [];
+
+  /** @var \Illuminate\Support\Collection<int, Debt>|null the user's debts, read once for all the months */
+  private $debts = null;
 
   /** @var array<string, float>|null */
   private ?array $rates = null;
@@ -332,9 +336,10 @@ class Summary
    * Totals of the month starting at `$start`, in pesos:
    * - `spent`, `income`: the month's own (income by source cutoff, like expenses).
    * - `cash`, `debt`: from the positions. `pending_instalments`: what the instalments already started
-   *   will still bill. `total_money = cash - debt - pending_instalments`, the running balance with
-   *   every instalment purchase counted whole from its first period. All `null` before the balance
-   *   start, and also when a source's currency has no rate.
+   *   will still bill. `pending_debts`: what is still owed to people for what they paid for the user (phase 3.10b), as of the month.
+   *   `total_money = cash - debt - pending_instalments - pending_debts`, the running balance with
+   *   every instalment purchase counted whole from its first period and every debt from the month it was made. All `null` before the
+   *   balance start, and also when a source's currency has no rate.
    * - `budget`, `budget_carry`, `budget_left`: the monthly budget, what the previous months left over or
    *     owe (the carry, negative is debt) and what is left of the month, `budget + carry - spent` (negative
    *     when exceeded). All `null` without a budget and before the budget start month (the balance start
@@ -354,6 +359,7 @@ class Summary
       "cash" => null,
       "debt" => null,
       "pending_instalments" => null,
+      "pending_debts" => null,
       "total_money" => null,
       "last_month_owed" => null,
       "last_month_paid" => null,
@@ -372,11 +378,56 @@ class Summary
       $totals["debt"] = -$this->toBase(array_intersect_key($positions, array_flip($cards)));
       $totals["cash"] = $this->toBase(array_diff_key($positions, array_flip($cards)));
       $totals["pending_instalments"] = $this->toBase($this->pendingBySource($start));
-      $totals["total_money"] = round($totals["cash"] - $totals["debt"] - $totals["pending_instalments"], 2);
+      $totals["pending_debts"] = $this->pendingDebts($start);
+      $totals["total_money"] = round($totals["cash"] - $totals["debt"] - $totals["pending_instalments"] - $totals["pending_debts"], 2);
       [$totals["last_month_owed"], $totals["last_month_paid"]] = $this->lastMonth($start, $cards);
     }
 
     return $totals;
+  }
+
+  /**
+   * The debts the user has as of the month starting at `$start` (the ones made in that calendar month or before), each with what has been
+   * paid and what is left, in pesos (a debt is in pesos): `paid` is the sum of the expenses linked to it that are billed up to that month (by
+   * the cutoff of their source), converted with the rate of their source (one without a rate adds nothing), and `pending` is
+   * `max(0, amount - paid)`, so paying more than owed leaves 0.
+   *
+   * @return array<int, array{debt: Debt, paid: float, pending: float}>
+   */
+  public function debtsAsOf(string $start): array {
+    $debts = ($this->debts ??= $this->user->debts()->get())
+    ->filter(fn(Debt $debt) => substr((string) $debt->date, 0, 10) <= Carbon::parse($start)->endOfMonth()->toDateString());
+
+    if ($debts->isEmpty()) {
+      return [];
+    }
+
+    $effective = "case expenses.next when true then date(expenses.date + interval '1 month') else expenses.date end";
+    $paid = [];
+
+    $rows = Expense::query()
+    ->join("sources", "sources.id", "expenses.source_id")
+    ->where("sources.user_id", $this->user->id)
+    ->whereIn("expenses.debt_id", $debts->pluck("id")->all())
+    ->whereRaw("$effective <= " . self::period($start)[1])
+    ->selectRaw("expenses.debt_id as debt_id, expenses.source_id as source_id, sum(expenses.amount::numeric) as total")
+    ->groupBy("expenses.debt_id", "expenses.source_id")
+    ->get();
+
+    foreach ($rows as $row) {
+      $paid[$row->debt_id] = ($paid[$row->debt_id] ?? 0.0) + ($this->convert((float) $row->total, $row->source_id) ?? 0.0);
+    }
+
+    return $debts->map(fn(Debt $debt) => [
+      "debt" => $debt,
+      "paid" => round($paid[$debt->id] ?? 0.0, 2),
+      "pending" => round(max(0.0, $debt->amount - ($paid[$debt->id] ?? 0.0)), 2),
+    ])->values()->all();
+  }
+
+  /** What is still owed to people as of the month starting at `$start`, in pesos (see `debtsAsOf()`). */
+  private function pendingDebts(string $start): float {
+    return round(array_sum(array_column($this->debtsAsOf($start), "pending")), 2);
   }
 
   /**
