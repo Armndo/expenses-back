@@ -32,24 +32,28 @@ afterEach(fn () => Carbon::setTestNow());
 describe("creating one", function () {
   it("saves the person, the amount, the date and what goes with them, and says nothing has been paid", function () {
     $response = $this->postJson("/debts", [
-      "person" => "Larry", "amount" => 15571.35, "date" => "2026-11-10", "description" => "rx 9070 xt", "category_id" => $this->category->id,
+      "person" => "Larry", "amount" => 15571.35, "date" => "2026-11-10", "description" => "rx 9070 xt",
     ])->assertStatus(201);
 
     expect($response->json())->toMatchArray([
       "person" => "Larry", "amount" => 15571.35, "currency" => "MXN", "date" => "2026-11-10", "description" => "rx 9070 xt",
-      "category_id" => $this->category->id, "paid" => 0, "pending" => 15571.35, "payments" => [],
+      "paid" => 0, "pending" => 15571.35, "payments" => [],
     ]);
+    expect($response->json())->not->toHaveKey("category_id");
     expect(Debt::where("user_id", $this->user->id)->count())->toBe(1);
   });
 
-  it("works without a description or a category", function () {
-    $this->postJson("/debts", ["person" => "Ana", "amount" => 500, "date" => "2026-11-10"])->assertStatus(201)
-      ->assertJsonPath("description", null)->assertJsonPath("category_id", null);
+  it("works without a description", function () {
+    $this->postJson("/debts", ["person" => "Ana", "amount" => 500, "date" => "2026-11-10"])->assertStatus(201)->assertJsonPath("description", null);
+  });
+
+  it("has no category: a category in the request is not saved", function () {
+    $response = $this->postJson("/debts", ["person" => "Ana", "amount" => 500, "date" => "2026-11-10", "category_id" => $this->category->id])->assertStatus(201);
+
+    expect($response->json())->not->toHaveKey("category_id");
   });
 
   it("refuses what is not a debt, and saves nothing", function () {
-    $theirs = Category::factory()->for(User::factory()->create())->create();
-    $disabled = Category::factory()->for($this->user)->create(["disabled" => true]);
     $ok = ["person" => "Larry", "amount" => 100, "date" => "2026-11-10"];
 
     $bodies = [
@@ -57,7 +61,6 @@ describe("creating one", function () {
       [...$ok, "amount" => 0], [...$ok, "amount" => -5], [...$ok, "amount" => "much"], [...$ok, "amount" => null],
       [...$ok, "date" => "2026-02-30"], [...$ok, "date" => "10/11/2026"], [...$ok, "date" => null],
       [...$ok, "currency" => "USD"], [...$ok, "description" => ["x"]],
-      [...$ok, "category_id" => $theirs->id], [...$ok, "category_id" => $disabled->id], [...$ok, "category_id" => 999999],
     ];
 
     foreach ($bodies as $body) {
@@ -124,12 +127,6 @@ describe("editing one", function () {
     expect([$debt->fresh()->amount, $theirs->fresh()->amount])->toBe([1000.0, 500.0]);
   });
 
-  it("keeps the category of the debt when it has been disabled since", function () {
-    $debt = Debt::factory()->for($this->user)->of("Larry", 1000, "2026-11-10")->create(["category_id" => $this->category->id]);
-    $this->category->forceFill(["disabled" => true])->save();
-
-    $this->putJson("/debts/{$debt->id}", ["amount" => 1100])->assertOk()->assertJsonPath("category_id", $this->category->id);
-  });
 });
 
 describe("deleting one", function () {
@@ -169,7 +166,7 @@ describe("converting an expense into a debt", function () {
     $response = $this->postJson("/debts", ["from_expense_id" => $gpu->id, "person" => "Larry"])->assertStatus(201);
 
     expect($response->json())->toMatchArray([
-      "person" => "Larry", "amount" => 15571.35, "date" => "2026-11-10", "description" => "rx 9070 xt", "category_id" => $this->category->id,
+      "person" => "Larry", "amount" => 15571.35, "date" => "2026-11-10", "description" => "rx 9070 xt",
       "pending" => 15571.35, "expense_period" => "2026-11",
     ]);
     expect(Expense::find($gpu->id))->toBeNull();
@@ -309,4 +306,17 @@ describe("the expenses that pay a debt", function () {
 
     expect([$plain->fresh()->instalments, $plain->fresh()->recurs_every, $instalments->fresh()->debt_id])->toBe([null, null, null]);
   });
+});
+
+it("counts in the list of debts a payment that is billed later, which the months before do not count yet", function () {
+  $debt = Debt::factory()->for($this->user)->of("Larry", 1000, "2026-11-10")->create();
+
+  $this->postJson("/expenses", [
+    "source_id" => $this->card->id, "date" => "2026-12-20", "next" => true, "amount" => 400,
+    "category_id" => $this->category->id, "debt_id" => $debt->id,
+  ])->assertStatus(201);
+
+  expect($this->getJson("/debts")->json("debts.0"))->toMatchArray(["paid" => 400, "pending" => 600]);
+  expect($this->getJson("/data?date=2026-12-01")->json("debts.0"))->toMatchArray(["paid" => 0, "pending" => 1000]);
+  expect($this->getJson("/data?date=2027-01-01")->json("debts.0"))->toMatchArray(["paid" => 400, "pending" => 600]);
 });

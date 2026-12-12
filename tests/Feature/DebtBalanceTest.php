@@ -157,7 +157,7 @@ describe("what the debts are paid with in the month", function () {
 });
 
 describe("the debts of the month in /data", function () {
-  it("has the debts made in the month, newest first, with what is paid and left as of that month", function () {
+  it("has the debts made in the month and the older ones that still have something left, newest first, with what is paid and left as of that month", function () {
     $gpu = gpuDebt($this->user);
     $ana = Debt::factory()->for($this->user)->of("Ana", 800, "2026-11-25")->create(["description" => "dinner"]);
     Debt::factory()->for($this->user)->of("Beto", 300, "2026-10-30")->create();
@@ -167,7 +167,7 @@ describe("the debts of the month in /data", function () {
 
     $november = $this->getJson("/data?date=2026-11-01")->assertOk()->json("debts");
 
-    expect(array_column($november, "person"))->toBe(["Ana", "Larry"])
+    expect(array_column($november, "person"))->toBe(["Ana", "Larry", "Beto"])
       ->and($november[1])->toMatchArray(["id" => $gpu->id, "amount" => 15571.35, "date" => "2026-11-10", "paid" => 2495.23, "pending" => 13076.12])
       ->and($november[0])->toMatchArray(["id" => $ana->id, "description" => "dinner", "paid" => 0, "pending" => 800]);
     expect(array_keys($november[0]))->not->toContain("user_id")->not->toContain("created_at");
@@ -177,15 +177,34 @@ describe("the debts of the month in /data", function () {
     $gpu = gpuDebt($this->user);
     Expense::factory()->for($this->bank)->on("2026-12-20")->create(["amount" => 2595.23, "debt_id" => $gpu->id]);
 
-    expect($this->getJson("/data?date=2026-11-01")->json("debts.0.pending"))->toBe(15571.35);
+    expect($this->getJson("/data?date=2026-11-01")->json("debts.0.pending"))->toBe(15571.35)
+      ->and($this->getJson("/data?date=2026-12-01")->json("debts.0.pending"))->toBe(12976.12);
   });
 
-  it("is empty in the months without debts, and only in the month of the date", function () {
-    gpuDebt($this->user);
+  it("is not there before the month of its date, is there from then on while something is left, and goes after it is paid off", function () {
+    $debt = gpuDebt($this->user, ["amount" => 1000]);
+    Expense::factory()->for($this->bank)->on("2026-12-10")->create(["amount" => 400, "debt_id" => $debt->id]);
+    Expense::factory()->for($this->bank)->on("2027-01-10")->create(["amount" => 600, "debt_id" => $debt->id]);
+    Expense::factory()->for($this->bank)->recurring()->on("2026-11-05")->create(["amount" => 50]); // so there are months to come
 
-    expect($this->getJson("/data?date=2026-10-01")->json("debts"))->toBe([])
-      ->and($this->getJson("/data?date=2026-12-01")->json("debts"))->toBe([])
-      ->and($this->getJson("/data?date=2026-11-01")->json("debts"))->toHaveCount(1);
+    $debts = fn(string $month) => $this->getJson("/data?date=$month-01")->json("debts");
+
+    expect($debts("2026-10"))->toBe([])
+      ->and($debts("2026-11"))->toHaveCount(1)
+      ->and($debts("2026-12"))->toHaveCount(1)
+      ->and($debts("2026-12")[0]["pending"])->toBe(600)
+      ->and($debts("2027-01"))->toBe([])
+      ->and($debts("2027-02"))->toBe([]);
+  });
+
+  it("keeps a debt that was paid off in the month it was made, and shows it in the months to come when nothing is paid", function () {
+    $paid = gpuDebt($this->user, ["amount" => 500]);
+    Expense::factory()->for($this->bank)->on("2026-11-20")->create(["amount" => 500, "debt_id" => $paid->id]);
+    gpuDebt($this->user, ["amount" => 300, "person" => "Ana"]);
+    Expense::factory()->for($this->bank)->recurring()->on("2026-11-05")->create(["amount" => 50]);
+
+    expect(array_column($this->getJson("/data?date=2026-11-01")->json("debts"), "person"))->toBe(["Ana", "Larry"]); // the same date: the newest first
+    expect(array_column($this->getJson("/data?date=2027-02-01")->json("debts"), "person"))->toBe(["Ana"]);
   });
 });
 
@@ -234,7 +253,7 @@ describe("what a debt does not touch", function () {
     $card = Source::factory()->for($user)->cutoff(15)->create(["name" => "card"]);
     $dollars = Source::factory()->for($user)->create(["name" => "dollars", "currency" => "USD"]);
     $category = Category::factory()->for($user)->create(["name" => "Tech"]);
-    $debt = $withDebt ? gpuDebt($user, ["category_id" => $category->id]) : null;
+    $debt = $withDebt ? gpuDebt($user) : null;
 
     Income::factory()->for($bank)->on("2026-09-01")->create(["amount" => 100000, "skip_budget" => true]);
     Expense::factory()->for($bank)->on("2026-09-05")->create(["amount" => 400, "category_id" => $category->id]);

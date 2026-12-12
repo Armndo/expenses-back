@@ -24,7 +24,7 @@ beforeEach(function () {
   $this->bank = Source::factory()->for($this->user)->create(["name" => "bank"]);
   $this->tech = Category::factory()->for($this->user)->create(["name" => "Tech", "alias" => "💻"]);
 
-  $this->debt = Debt::factory()->for($this->user)->of("Larry", 15571.35, "2026-11-10")->create(["description" => "rx 9070 xt", "category_id" => $this->tech->id]);
+  $this->debt = Debt::factory()->for($this->user)->of("Larry", 15571.35, "2026-11-10")->create(["description" => "rx 9070 xt"]);
   $this->payment = Expense::factory()->for($this->bank)->on("2026-11-27")->create(["amount" => 2495.23, "description" => "PAGO 1/6", "category_id" => $this->tech->id, "debt_id" => $this->debt->id]);
   $this->plain = Expense::factory()->for($this->bank)->on("2026-11-28")->create(["amount" => 100, "description" => "tacos"]);
 
@@ -38,7 +38,7 @@ it("gives a debt as a row of its own, without a source, in the month of its date
 
   expect($rows["debt"])->toMatchArray([
     "id" => $this->debt->id, "date" => "2026-11-10", "description" => "rx 9070 xt", "amount" => 15571.35, "currency" => "MXN",
-    "category_id" => $this->tech->id, "category_name" => "Tech", "source_id" => null, "source_name" => null, "instalments" => null,
+    "category_id" => null, "category_name" => null, "source_id" => null, "source_name" => null, "instalments" => null,
     "person" => "Larry", "debt_id" => $this->debt->id, "period" => "2026-11", "paid" => 2495.23, "pending" => 13076.12,
   ]);
 });
@@ -64,8 +64,8 @@ it("finds a debt and its payments by the person", function () {
   expect(debtSearch($this, "q=nobody"))->toBe([]);
 });
 
-it("filters the debts and their payments by category and by amount", function () {
-  expect(collect(debtSearch($this, "category_id={$this->tech->id}"))->pluck("type")->sort()->values()->all())->toBe(["debt", "expense"]);
+it("filters the payments by category (a debt has none) and the debts and the payments by amount", function () {
+  expect(collect(debtSearch($this, "category_id={$this->tech->id}"))->pluck("type")->all())->toBe(["expense"]);
   expect(collect(debtSearch($this, "type=debts&min=10000"))->pluck("type")->all())->toBe(["debt"]);
   expect(collect(debtSearch($this, "type=debts&max=3000"))->pluck("type")->all())->toBe(["expense"]);
 });

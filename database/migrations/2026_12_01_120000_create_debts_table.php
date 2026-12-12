@@ -23,9 +23,6 @@ return new class extends Migration
       $table->string("currency", 3)->default("MXN");
       $table->date("date");
       $table->text("description")->nullable();
-      // The category of what was bought: its payments are expenses of this category.
-      $table->unsignedBigInteger("category_id")->nullable();
-      $table->foreign("category_id")->references("id")->on("categories")->onUpdate("cascade")->nullOnDelete();
       $table->timestampsTz(2);
       $table->index("user_id");
     });

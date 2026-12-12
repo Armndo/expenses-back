@@ -18,7 +18,7 @@ use Illuminate\Support\Facades\DB;
  *   amount, whatever the case or the accents.
  * - `type`: a comma separated list of `expenses` (neither in instalments, recurring nor paying a debt), `instalments`, `recurring`, `incomes`, `transfers`
  *   and `debts` (the debts and the expenses that pay them; all by default).
- * - `category_id`: only expenses and debts (incomes and transfers have no category).
+ * - `category_id`: only expenses (incomes, transfers and debts have no category).
  * - `min`, `max`: pesos, converted with the user's rates, only for expenses (instalments included) and debts, against the amount of the purchase;
  *   an expense in a currency with no rate cannot be compared and stays.
  * - `from`, `to`: `YYYY-MM-DD`, against the date of the record.
@@ -166,11 +166,11 @@ class SearchController extends Controller
       where f.user_id = ? and d.user_id = ?";
 
     // A debt has no source, no cutoff and no instalments: it falls in the calendar month of its date, and it is in pesos.
-    $debts = "select 'debt', d.id::bigint, d.date, d.description::text, d.amount::numeric, null::numeric, d.currency::text, d.category_id::bigint,
-        c.name::text, c.alias::text, null::bigint, null::text, null::bigint, null::text, null::int, false, null::int, null::date, null::int, d.id::bigint, d.person::text,
+    $debts = "select 'debt', d.id::bigint, d.date, d.description::text, d.amount::numeric, null::numeric, d.currency::text, null::bigint,
+        null::text, null::text, null::bigint, null::text, null::bigint, null::text, null::int, false, null::int, null::date, null::int, d.id::bigint, d.person::text,
         to_char(d.date, 'YYYY-MM'), null::text, 1::numeric,
-        {$text('d.description', 'c.name', 'c.alias', 'd.person', 'd.amount::text', "to_char(d.amount, 'FM999999990.00')")}
-      from debts d left join categories c on c.id = d.category_id
+        {$text('d.description', 'd.person', 'd.amount::text', "to_char(d.amount, 'FM999999990.00')")}
+      from debts d
       where d.user_id = ?";
 
     return ["$expenses union all $incomes union all $transfers union all $debts", [...$rateBindings, $user->id, $user->id, $user->id, $user->id, $user->id]];
@@ -196,7 +196,7 @@ class SearchController extends Controller
     }
 
     if ($filters["category_id"] !== null) {
-      $where[] = "(type in ('expense', 'debt') and category_id = ?)";
+      $where[] = "(type = 'expense' and category_id = ?)";
       $bindings[] = $filters["category_id"];
     }
 

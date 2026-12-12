@@ -431,8 +431,9 @@ class Summary
   }
 
   /**
-   * The debts made in the calendar month starting at `$start`, newest first, as the table of the month shows them: the debt with `paid` and
-   * `pending` as of that month (see `debtsAsOf()`).
+   * The debts the table of the month starting at `$start` shows, newest first: the ones made in that calendar month and the ones made before
+   * that still have something left as of that month, each with `paid` and `pending` as of that month (see `debtsAsOf()`). A debt that
+   * is paid off stops showing in the months after the one where it was settled.
    *
    * @return array<int, array<string, mixed>>
    */
@@ -440,7 +441,7 @@ class Summary
     $first = Carbon::parse($start)->startOfMonth()->toDateString();
 
     return collect($this->debtsAsOf($start))
-    ->filter(fn(array $row) => substr((string) $row["debt"]->date, 0, 10) >= $first)
+    ->filter(fn(array $row) => substr((string) $row["debt"]->date, 0, 10) >= $first || $row["pending"] >= 0.005)
     ->sortBy([[fn(array $a, array $b) => strcmp(substr((string) $b["debt"]->date, 0, 10), substr((string) $a["debt"]->date, 0, 10)), "asc"], [fn(array $a, array $b) => $b["debt"]->id <=> $a["debt"]->id, "asc"]])
     ->map(fn(array $row) => $row["debt"]->toArray() + ["paid" => $row["paid"], "pending" => $row["pending"]])
     ->values()->all();

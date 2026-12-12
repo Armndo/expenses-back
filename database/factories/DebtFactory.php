@@ -19,7 +19,6 @@ class DebtFactory extends Factory
             'currency' => 'MXN',
             'date' => fake()->date(),
             'description' => null,
-            'category_id' => null,
         ];
     }
 
