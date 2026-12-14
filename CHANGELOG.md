@@ -1,3 +1,11 @@
+## 0.15.0 (2026-12-14)
+
+### Feat
+
+- **debts**: drop the category of a debt and keep showing what is still owed
+- **debts**: send the debts of the month, their payments and a debt type in the search
+- **debts**: add the debts of what people paid for the user
+
 ## 0.14.0 (2026-11-16)
 
 ### Feat
