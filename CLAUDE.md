@@ -8,6 +8,7 @@ Laravel 13 REST API for personal expense tracking. PHP 8.3+, PostgreSQL, Laravel
 
 ## Commands
 
+- **Local PHP**: Homebrew `php@8.5`, linked as `php` (the server runs 8.5 too). If `composer` or `php` die with `dyld: Library not loaded` (a Homebrew library changed version), install or reinstall the PHP formula; `brew pin`ned libraries block it until `brew unpin`. `backup-db` and `copy-db` are plain bash and run without PHP: `bash scripts/copy-db.sh <from> <to>`.
 - **Dev server**: `composer run dev` (starts PHP server, queue, Pail logs, and Vite concurrently)
 - **Tests**: `./vendor/bin/pest` (single file: `./vendor/bin/pest tests/Feature/DataTest.php`, single test: `--filter="test name"`)
 - **Tests always run against the local `expenses_test` database**: `phpunit.xml` forces `DB_CONNECTION=pgsql_local` and `DB_DATABASE_LOCAL=expenses_test`, so no env vars are needed. The database needs its migrations (`DB_CONNECTION=pgsql_local DB_DATABASE_LOCAL=expenses_test php artisan migrate`) and the local connection settings (`DB_HOST_LOCAL`, `DB_USERNAME_LOCAL`, ... in `.env`). `Tests\TestCase` throws on every test unless the database name ends in `_test`, and creates the Passport personal access client when it is missing. Every Feature test runs inside a rolled-back transaction (`DatabaseTransactions` in `tests/Pest.php`); never use `RefreshDatabase`. A failed SQL statement poisons the Postgres transaction, so do not query after an assertion on a 400 caused by a database error.
