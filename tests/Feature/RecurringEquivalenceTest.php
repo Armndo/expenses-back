@@ -46,7 +46,7 @@ function recurringWorld(bool $withRules, bool $expanded): array {
   $sources["bank"]->expenses()->create(["date" => "2026-02-03", "amount" => 400, "category_id" => $categories["a"]->id]);
   $sources["card15"]->expenses()->create(["date" => "2026-08-20", "amount" => 600, "instalments" => 6, "category_id" => $categories["b"]->id]);
   $sources["card0"]->expenses()->create(["date" => "2026-10-12", "amount" => 250]);
-  $user->sources()->first()->outgoingTransfers()->create(["to_source_id" => $sources["card15"]->id, "amount" => 700, "date" => "2026-09-25"]);
+  $sources["bank"]->outgoingTransfers()->create(["to_source_id" => $sources["card15"]->id, "amount" => 700, "date" => "2026-09-25"]);
 
   if ($withRules) {
     foreach (recurringRules() as [$source, $date, $amount, $every, $endsOn, $next, $category]) {
