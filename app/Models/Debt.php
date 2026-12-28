@@ -41,6 +41,7 @@ class Debt extends Model
     "forgiven",
     "forgiven_on",
     "items",
+    "expense",
   ];
 
   /** The clients send and read the person by name; `person_id` is worked out when saving. */
@@ -85,6 +86,11 @@ class Debt extends Model
 
   public function user() {
     return $this->belongsTo(User::class);
+  }
+
+  /** The expense it is a part of, when it is one. */
+  public function expense() {
+    return $this->belongsTo(Expense::class);
   }
 
   /** What has been collected of it, when it is owed to the user. */

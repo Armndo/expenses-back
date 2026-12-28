@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Debt;
 use App\Models\User;
 use App\Services\Summary;
 use Carbon\Carbon;
@@ -26,7 +27,8 @@ use Illuminate\Support\Facades\DB;
  * Each row has `type` (`expense`, `income`, `transfer`, `debt`), `id`, `date`, `description`, `amount`, `received_amount`, `currency`,
  * `category_id`, `category_name`, `category_alias`, `source_id`, `source_name` (the origin of a transfer; a debt has no source) and `to_source_id`,
  * `to_source_name` (transfers), `instalments`, `monthly_share`, `next`, `recurs_every` and `ends_on` (a recurring expense: one row, its rule), `period`
- * (`YYYY-MM`, where it is first billed) and `period_last`. An expense that pays a debt has its `debt_id` and the `person` of the debt, and a
+ * (`YYYY-MM`, where it is first billed) and `period_last`. A shared expense has `others` (the parts of other people) and `others_pending` (what
+ * they still owe of them). An expense that pays a debt has its `debt_id` and the `person` of the debt, and a
  * debt (`type` `debt`) has its `person`, `paid` and `pending` (pesos, as of the current month) and its calendar month as `period`.
  */
 class SearchController extends Controller
@@ -60,7 +62,7 @@ class SearchController extends Controller
     $debts = $this->debtState($user, $rows) + $this->lentState($user, $rows);
 
     return [
-      "data" => array_map(fn($row) => $this->row($row, $debts), $rows),
+      "data" => $this->withOthers(array_map(fn($row) => $this->row($row, $debts), $rows)),
       "page" => $filters["page"],
       "per_page" => self::PER_PAGE,
       "total" => $total,
@@ -281,6 +283,18 @@ class SearchController extends Controller
     }
 
     return $state;
+  }
+
+  /** The shared expenses among the rows say what part is of others and what they still owe of it, counting every collection. */
+  private function withOthers(array $rows): array {
+    $ids = array_column(array_filter($rows, fn($row) => $row["type"] === "expense"), "id");
+    $shares = Debt::where("direction", "lent")->whereIn("expense_id", $ids)->withSum("items", "amount")->get()->groupBy("expense_id");
+    $left = fn(Debt $share) => max(0.0, $share->amount - (float) $share->items_sum_amount - ($share->forgiven ?? 0.0));
+
+    return array_map(fn($row) => $row["type"] === "expense" && $shares->has($row["id"]) ? $row + [
+      "others" => round($shares[$row["id"]]->sum("amount"), 2),
+      "others_pending" => round($shares[$row["id"]]->sum($left), 2),
+    ] : $row, $rows);
   }
 
   /** A row of the query as the API shows it. */

@@ -190,4 +190,76 @@ it("finds what is owed and what was collected in the search", function () {
   expect($found("q=ana&type=lent")->firstWhere("type", "lent"))->toMatchArray(["pending" => 600, "paid" => 400, "source_name" => "bank", "category_name" => "A"]);
   expect($found("category_id={$this->category->id}")->pluck("type")->all())->toBe(["lent"]);
   expect($found("type=debts")->all())->toBe([]);
+
+  // The shared expense says what of it is of others; the collection of 400 was of the loan, not of this part.
+  expect($found("q=cena&type=expenses")->sole())->toMatchArray(["others" => 600, "others_pending" => 600])
+    ->and($found("q=beto&type=lent")->sole())->not->toHaveKey("others");
+
+  $this->postJson("/collections", ["debt_id" => $this->user->lent()->whereNotNull("expense_id")->sole()->id, "amount" => 250,
+    "date" => "2026-10-20", "source_id" => $this->bank->id])->assertStatus(201);
+  expect($found("q=cena&type=expenses")->sole())->toMatchArray(["others" => 600, "others_pending" => 350]);
+});
+
+it("tells the web what each row and form needs without asking again", function () {
+  $expense = $this->postJson("/expenses", ["source_id" => $this->bank->id, "date" => "2026-10-10", "amount" => 900, "description" => "dinner",
+    "category_id" => $this->category->id, "shares" => [["person" => "Ana", "amount" => 300]]])->json("id");
+  ($this->lend)(["parts" => 2, "date" => "2026-10-20"]);
+  ($this->collect)(["amount" => 1500, "date" => "2026-10-25"])->assertStatus(201);
+
+  $data = $this->getJson("/data?date=2026-10-01")->assertOk()->json();
+  $bank = $data["sources"][0];
+  $share = collect($data["lent"])->firstWhere("expense_id", $expense);
+
+  expect($bank["expenses"][0]["shares"][0])->toMatchArray(["person" => "Ana", "paid" => 300, "pending" => 0])
+    ->and($bank["loans"][0])->toMatchArray(["parts" => 2, "forgiven" => null, "paid" => 1000, "pending" => 0])
+    ->and($bank["collections"][0])->toMatchArray(["amount" => 1300, "excess" => 200])
+    ->and($share)->toMatchArray(["description" => "dinner", "category_id" => $this->category->id]);
+});
+
+it("says which people are in use, so the clients do not offer to delete them", function () {
+  ($this->lend)()->assertStatus(201);
+  $this->user->people()->create(["name" => "Zoe"]);
+
+  expect($this->getJson("/data?date=2026-10-01")->json("people.*.in_use"))->toBe([true, false]);
+});
+
+it("says which record each collection was for, so its form can tell what is left", function () {
+  ($this->lend)()->assertStatus(201);
+  $debt = $this->user->lent()->first();
+  $this->postJson("/collections", ["debt_id" => $debt->id, "amount" => 100, "date" => "2026-10-05", "source_id" => $debt->source_id])->assertStatus(201);
+
+  expect($this->getJson("/data?date=2026-10-01")->json("sources.*.collections.*.debt_id"))->toBe([$debt->id]);
+});
+
+it("keeps the income of an excess tied to its collection", function () {
+  ($this->lend)()->assertStatus(201);
+  $debt = $this->user->lent()->first();
+  $body = ["debt_id" => $debt->id, "amount" => $debt->amount + 100, "date" => "2026-10-05", "source_id" => $debt->source_id];
+  $id = $this->postJson("/collections", $body)->assertStatus(201)->json("id");
+  $collection = $this->user->collections()->find($id);
+  $income = $collection->income;
+
+  expect($this->getJson("/data?date=2026-10-01")->json("sources.*.incomes.*.collection.id"))->toBe([$id, null]);
+
+  $this->deleteJson("/incomes/{$income->id}")->assertStatus(400);
+  $this->putJson("/incomes/{$income->id}", ["amount" => 500])->assertStatus(400);
+  $this->putJson("/incomes/{$income->id}", ["date" => "2026-10-06"])->assertStatus(400);
+  $this->putJson("/incomes/{$income->id}", ["amount" => 100, "date" => "2026-10-05", "description" => "Extra", "skip_budget" => true])->assertOk();
+
+  $this->putJson("/collections/{$id}", ["amount" => $debt->amount + 250, "date" => "2026-10-07"])->assertOk();
+  $after = $collection->fresh()->income;
+  expect([$after->id, $after->amount, substr((string) $after->date, 0, 10), $after->description, $after->skip_budget])
+    ->toBe([$income->id, 250.0, "2026-10-07", "Extra", true]);
+
+  // The collection form can change its `skip_budget` too.
+  $this->putJson("/collections/{$id}", ["skip_budget" => "nope"])->assertStatus(400);
+  $this->putJson("/collections/{$id}", ["skip_budget" => false])->assertOk();
+  expect($income->fresh()->skip_budget)->toBeFalse()
+    ->and($this->getJson("/data?date=2026-10-01")->json("sources.*.collections.*.skip_budget"))->toBe([false]);
+
+  $this->deleteJson("/collections/{$id}")->assertOk();
+  expect($income->fresh())->toBeNull();
+
+  $skipped = $this->postJson("/collections", $body + ["skip_budget" => true])->assertStatus(201)->json("id");
+  expect($this->user->collections()->find($skipped)->income->skip_budget)->toBeTrue();
 });

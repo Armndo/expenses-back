@@ -36,6 +36,11 @@ class Income extends Model
 
   public $timestamps = true;
 
+  /** The collection this income is the excess of, when it is one: it is managed from it. */
+  public function collection() {
+    return $this->hasOne(Collection::class);
+  }
+
   public function source() {
     return $this->belongsTo(Source::class);
   }

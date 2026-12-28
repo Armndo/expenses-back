@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Collection;
 use App\Models\Category;
+use App\Models\Debt;
 use App\Models\Transfer;
 use App\Models\User;
 use App\Services\Summary;
@@ -28,11 +30,13 @@ class AppController extends Controller
         $query->select("expenses.*")
         ->join("sources", "sources.id", "expenses.source_id")
         ->tap(fn($q) => Summary::billedIn($q, $start))
-        ->with("shares")
+        ->with("shares.items")
         ->orderByDesc("expenses.date")
         ->orderByDesc("expenses.id"),
       "incomes" => fn(HasMany $query) =>
         $query->select("incomes.*")
+        // The excess of a collection carries it: the clients edit that one instead of the income.
+        ->with(["collection.contact", "collection.income"])
         ->join("sources", "sources.id", "incomes.source_id")
         ->whereRaw("incomes.date between $periodStart and $periodEnd")
         ->orderByDesc("incomes.date")
@@ -40,13 +44,14 @@ class AppController extends Controller
       // Loans bill by the cutoff, like expenses; collections count by calendar month, like transfers.
       "loans" => fn(HasMany $query) =>
         $query->select("debts.*")
+        ->with("items")
         ->join("sources", "sources.id", "debts.source_id")
         ->whereRaw("debts.date between $periodStart and $periodEnd")
         ->orderByDesc("debts.date")
         ->orderByDesc("debts.id"),
       "collections" => fn(HasMany $query) =>
         $query->whereRaw(Summary::calendarRange("collections.date", $start, $start))
-        ->with("contact")
+        ->with(["contact", "income"])
         ->orderByDesc("date")
         ->orderByDesc("id"),
       "outgoingTransfers" => fn(HasMany $query) =>
@@ -79,7 +84,8 @@ class AppController extends Controller
     $items = $sources->map(function ($source) use ($positions, $previous, $start) {
       // A recurring expense and an instalment are the same row in every month they bill: `occurrence_date` is the date of this month's charge.
       $source->expenses->each(function ($e) use ($source, $start) {
-        $shares = $e->shares->map(fn($share) => $share->only(["person", "person_id", "amount"]))->all();
+        // `paid` and `pending` count every collection, so a row can say who still owes its part.
+        $shares = $e->shares->map(fn($share) => $share->only(["person", "person_id", "amount"]) + $this->owed($share))->all();
         $e->unsetRelation("shares");
         $e->setAttribute("shares", $shares);
 
@@ -97,10 +103,11 @@ class AppController extends Controller
       unset($arr["outgoing_transfers"], $arr["incoming_transfers"]);
       $arr["has_movements"] = $source->has_expenses || $source->has_incomes || $source->has_outgoing || $source->has_incoming || $source->has_loans || $source->has_collections;
       unset($arr["has_expenses"], $arr["has_incomes"], $arr["has_outgoing"], $arr["has_incoming"], $arr["has_loans"], $arr["has_collections"]);
-      $arr["loans"] = $source->loans->map(fn($loan) => $loan->only(["id", "person", "person_id", "amount", "date", "description", "category_id"]))->all();
-      $arr["collections"] = $source->collections->map(fn($c) => [
-        "id" => $c->id, "person" => $c->contact->name, "person_id" => $c->person_id, "amount" => $c->amount, "date" => $c->date, "description" => $c->description,
-      ])->all();
+      // A loan carries what its form and its row need, also when `lent` does not list it (one dated past the month it bills in).
+      $arr["loans"] = $source->loans->map(fn($loan) => $loan->only(["id", "person", "person_id", "amount", "parts", "date", "description", "category_id", "forgiven", "forgiven_on"]) + $this->owed($loan))->all();
+      $arr["collections"] = $source->collections->map(fn($c) => $this->deposit($c))->all();
+      $arr["incomes"] = $source->incomes->map(fn($income) => $income->makeHidden("collection")->toArray()
+        + ["collection" => $income->collection ? $this->deposit($income->collection) : null])->all();
       $arr["expenses"] = $regular->values()->toArray();
       $arr["expenses_count"] = $regular->count();
       $arr["instalments"] = $instalments->values()->toArray();
@@ -149,12 +156,33 @@ class AppController extends Controller
       "debts" => $summary->debtsOfMonth($start),
       // What is owed to the user.
       "lent" => $summary->lentOfMonth($start),
-      // Everyone, for the suggestions of the forms.
-      "people" => $user->people()->orderByRaw("lower(name)")->get(),
+      // Everyone, for the suggestions of the forms. One `in_use` has debts or collections, so it cannot be deleted (`PersonController`).
+      "people" => $user->people()->withExists(["debts", "collections"])->orderByRaw("lower(name)")->get()
+        ->map(fn($person) => ["id" => $person->id, "name" => $person->name, "in_use" => $person->debts_exists || $person->collections_exists]),
       "range" => $summary->range(),
       // Pesos per unit of every currency with a rate (the base currency, always 1, is left out).
       "rates" => (object) array_diff_key($summary->rates(), [Summary::baseCurrency() => 1]),
     ];
+  }
+
+  /** A collection as its row and its form need it. */
+  private function deposit(Collection $c): array {
+    return [
+      "id" => $c->id, "person" => $c->contact->name, "person_id" => $c->person_id, "source_id" => $c->source_id, "amount" => $c->amount,
+      "date" => $c->date, "description" => $c->description,
+      // What the deposit had over what was owed, saved as an income: an edit sends the whole deposit again.
+      "excess" => $c->income?->amount ?? 0,
+      "skip_budget" => $c->income?->skip_budget ?? false,
+      // The record it was for; null when it was for a person.
+      "debt_id" => $c->debt_id,
+    ];
+  }
+
+  /** What has been collected of a record owed to the user and what is left of it, with its `items` loaded. */
+  private function owed(Debt $debt): array {
+    $paid = round($debt->items->sum("amount"), 2);
+
+    return ["paid" => $paid, "pending" => round(max(0.0, $debt->amount - $paid - ($debt->forgiven ?? 0.0)), 2)];
   }
 
   /** A transfer as seen from one of its two sources: signed amount in that source's currency and the other end. */

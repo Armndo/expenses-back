@@ -58,6 +58,15 @@ class IncomeController extends Controller
       }
     }
 
+    // The excess of a collection says what the collection does: only its words and `skip_budget` are its own.
+    if ($income->collection()->exists() && (
+      ($request->has("amount") && round((float) $request->amount - $income->amount, 2) != 0.0)
+      || ($request->has("date") && substr($request->date, 0, 10) !== substr((string) $income->date, 0, 10))
+      || ($request->has("source_id") && (int) $request->source_id !== $income->source_id)
+    )) {
+      return response()->json("error", 400);
+    }
+
     try {
       $income->fill($request->only("date", "amount", "description", "skip_budget", "source_id"));
       $income->save();
@@ -88,6 +97,11 @@ class IncomeController extends Controller
     ->first();
 
     if (!$source) {
+      return response()->json("error", 400);
+    }
+
+    // The excess of a collection goes with it.
+    if ($income->collection()->exists()) {
       return response()->json("error", 400);
     }
 

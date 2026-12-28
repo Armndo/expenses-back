@@ -340,7 +340,7 @@ class Summary
   public function lentAsOf(string $start): array {
     $end = Carbon::parse($start)->endOfMonth()->toDateString();
 
-    return ($this->lentRecords ??= $this->user->lent()->with("items.collection")->orderByDesc("date")->orderByDesc("id")->get())
+    return ($this->lentRecords ??= $this->user->lent()->with(["items.collection", "expense:id,description,category_id"])->orderByDesc("date")->orderByDesc("id")->get())
     ->filter(fn(Debt $debt) => substr((string) $debt->date, 0, 10) <= $end)
     ->map(function (Debt $debt) use ($end) {
       $paid = round($debt->items->filter(fn($item) => substr((string) $item->collection->date, 0, 10) <= $end)->sum("amount"), 2);
@@ -376,7 +376,15 @@ class Summary
         "source_id" => $item->collection->source_id,
       ])->all();
 
-      return $debt->only(["id", "person", "person_id", "amount", "parts", "date", "description", "source_id", "category_id", "expense_id", "forgiven", "forgiven_on"]) + [
+      // A part of an expense has no words or category of its own: they are the expense's, as in the search.
+      $own = $debt->only(["id", "person", "person_id", "amount", "parts", "date", "description", "source_id", "category_id", "expense_id", "forgiven", "forgiven_on"]);
+
+      if ($debt->expense_id !== null) {
+        $own["description"] ??= $debt->expense?->description;
+        $own["category_id"] ??= $debt->expense?->category_id;
+      }
+
+      return $own + [
         "paid" => $row["paid"],
         "pending" => $row["pending"],
         "total_paid" => $total,

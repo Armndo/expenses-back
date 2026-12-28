@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Collecting what is owed to the user: one record per deposit. With `debt_id` it pays that record, else what the person
- * (`person_id` or `person`) owes, oldest first. What is over is saved as an income of the same account.
+ * (`person_id` or `person`) owes, oldest first. What is over is saved as an income of the same account, with the `skip_budget` that is sent.
  */
 class CollectionController extends Controller
 {
@@ -69,15 +69,21 @@ class CollectionController extends Controller
       || ($source->disabled && $source->id !== $current?->source_id)
       || !is_numeric($received) || (float) $received <= 0
       || preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $p) !== 1 || !checkdate((int) $p[2], (int) $p[3], (int) $p[1])
-      || ($description !== null && !is_string($description))) {
+      || ($description !== null && !is_string($description))
+      || ($request->has("skip_budget") && filter_var($request->skip_budget, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) === null)) {
       return response()->json("error", 400);
     }
 
+    // Only of what is over; without it, the income keeps what it had.
+    $skip = $request->has("skip_budget") ? $request->boolean("skip_budget") : null;
+
     try {
-      $collection = DB::transaction(function () use ($user, $current, $record, $person, $source, $received, $date, $description) {
+      $collection = DB::transaction(function () use ($user, $current, $record, $person, $source, $received, $date, $description, $skip) {
         // What it paid before is open again.
         $current?->items()->delete();
         $oldIncome = $current?->income;
+        // The words its income was given, to tell whether the user changed them.
+        $oldWords = $current ? ($current->description ?? "PAGO {$current->contact->name}") : null;
 
         $records = $record ? collect([$record]) : $user->lent()->where("person_id", $person->id)->orderBy("date")->orderBy("id")->get();
         $left = round((float) $received, 2);
@@ -97,9 +103,17 @@ class CollectionController extends Controller
           throw new Exception("nothing owed");
         }
 
-        $income = $left >= 0.005
-          ? $source->incomes()->create(["date" => $date, "amount" => $left, "description" => $description ?? "PAGO {$person->name}"])
-          : null;
+        // An edit keeps the same income, with its `skip_budget` and its description if it was changed.
+        $income = null;
+
+        if ($left >= 0.005) {
+          $words = $description ?? "PAGO {$person->name}";
+          $income = $oldIncome ?? $source->incomes()->make();
+          $income->fill([
+            "source_id" => $source->id, "date" => $date, "amount" => $left,
+            "description" => $oldIncome && $oldIncome->description !== $oldWords ? $oldIncome->description : $words,
+          ] + ($skip === null ? [] : ["skip_budget" => $skip]))->save();
+        }
 
         $collection = $current ?? new Collection();
         $collection->fill([
@@ -107,7 +121,10 @@ class CollectionController extends Controller
           "income_id" => $income?->id, "amount" => round((float) $received - $left, 2), "date" => $date, "description" => $description,
         ])->save();
         $collection->items()->createMany($items);
-        $oldIncome?->delete();
+        // Nothing is over any more.
+        if (!$income) {
+          $oldIncome?->delete();
+        }
 
         return $collection;
       });
