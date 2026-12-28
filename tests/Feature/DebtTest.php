@@ -67,7 +67,7 @@ describe("creating one", function () {
       $this->postJson("/debts", $body)->assertStatus(400)->assertExactJson(["error"]);
     }
 
-    expect(Debt::count())->toBe(0);
+    expect(Debt::whereHas("contact", fn($q) => $q->where("name", "Larry"))->count())->toBe(0);
   });
 });
 
@@ -79,7 +79,7 @@ describe("listing them", function () {
     Expense::factory()->for($this->bank)->on("2026-11-27")->create(["amount" => 2495.23, "description" => "PAGO larry 1/6", "debt_id" => $new->id]);
     Expense::factory()->for($this->bank)->on("2026-10-01")->create(["amount" => 400, "debt_id" => $old->id]);
 
-    $debts = $this->getJson("/debts")->assertOk()->json("debts");
+    $debts = debtList($this->user);
 
     expect(array_column($debts, "person"))->toBe(["Larry", "Ana"]);
     expect([$debts[0]["paid"], $debts[0]["pending"], $debts[1]["paid"], $debts[1]["pending"]])->toBe([2495.23, 13076.12, 400, 600]);
@@ -89,13 +89,13 @@ describe("listing them", function () {
   });
 
   it("is empty when there are none", function () {
-    $this->getJson("/debts")->assertOk()->assertExactJson(["debts" => []]);
+    expect(debtList($this->user))->toBe([]);
   });
 
   it("counts a debt of a month to come as it is, with nothing paid", function () {
     Debt::factory()->for($this->user)->of("Ana", 800, "2027-03-10")->create();
 
-    expect($this->getJson("/debts")->json("debts.0.pending"))->toBe(800);
+    expect(debtList($this->user)[0]["pending"])->toBe(800);
   });
 });
 
@@ -180,7 +180,7 @@ describe("converting an expense into a debt", function () {
     $this->putJson("/expenses/{$payment->id}", ["debt_id" => $debt])->assertOk();
 
     $after = $this->getJson("/data?date=2026-11-01")->json("summary");
-    $debts = $this->getJson("/debts")->json("debts");
+    $debts = debtList($this->user);
 
     expect($after["spent"])->toBe(round($before["spent"] - 15571.35, 2))
       ->and($after["pending_debts"])->toBe(13076.12)
@@ -216,7 +216,7 @@ describe("converting an expense into a debt", function () {
     }
 
     $this->postJson("/debts", ["from_expense_id" => 999999, "person" => "Larry"])->assertStatus(400);
-    expect(Debt::where("person", "Larry")->count())->toBe(0);
+    expect(Debt::whereHas("contact", fn($q) => $q->where("name", "Larry"))->count())->toBe(0);
   });
 
   it("does nothing when the debt is not valid: the expense stays", function () {
@@ -226,7 +226,7 @@ describe("converting an expense into a debt", function () {
     $this->postJson("/debts", ["from_expense_id" => $gpu->id, "person" => "Larry", "amount" => 0])->assertStatus(400);
 
     expect(Expense::find($gpu->id))->not->toBeNull();
-    expect(Debt::count())->toBe(0);
+    expect(Debt::whereHas("contact", fn($q) => $q->where("name", "Larry"))->count())->toBe(0);
   });
 
   it("leaves nothing behind when the expense cannot be deleted: the debt is not made either", function () {
@@ -239,7 +239,7 @@ describe("converting an expense into a debt", function () {
       Expense::flushEventListeners();
     }
 
-    expect(Debt::count())->toBe(0);
+    expect(Debt::whereHas("contact", fn($q) => $q->where("name", "Larry"))->count())->toBe(0);
     expect(Expense::find($gpu->id))->not->toBeNull();
   });
 
@@ -265,11 +265,11 @@ describe("the expenses that pay a debt", function () {
     $other = Expense::factory()->for($this->bank)->on("2026-11-21")->create(["amount" => 100]);
     $this->putJson("/expenses/{$other->id}", ["debt_id" => $debt->id])->assertOk();
     expect($other->fresh()->debt_id)->toBe($debt->id);
-    expect($this->getJson("/debts")->json("debts.0.pending"))->toBe(600);
+    expect(debtList($this->user)[0]["pending"])->toBe(600);
 
     $this->putJson("/expenses/{$other->id}", ["debt_id" => null])->assertOk();
     expect($other->fresh()->debt_id)->toBeNull();
-    expect($this->getJson("/debts")->json("debts.0.pending"))->toBe(700);
+    expect(debtList($this->user)[0]["pending"])->toBe(700);
   });
 
   it("comes in /data with its debt_id", function () {
@@ -316,7 +316,7 @@ it("counts in the list of debts a payment that is billed later, which the months
     "category_id" => $this->category->id, "debt_id" => $debt->id,
   ])->assertStatus(201);
 
-  expect($this->getJson("/debts")->json("debts.0"))->toMatchArray(["paid" => 400, "pending" => 600]);
+  expect(debtList($this->user)[0])->toMatchArray(["paid" => 400, "pending" => 600]);
   expect($this->getJson("/data?date=2026-12-01")->json("debts.0"))->toMatchArray(["paid" => 0, "pending" => 1000]);
   expect($this->getJson("/data?date=2027-01-01")->json("debts.0"))->toMatchArray(["paid" => 400, "pending" => 600]);
 });

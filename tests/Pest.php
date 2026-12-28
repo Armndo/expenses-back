@@ -46,3 +46,8 @@ function something()
 {
     // ..
 }
+
+/** Every debt of the user with its payments, as the clients would read it. */
+function debtList(App\Models\User $user): array {
+  return json_decode(json_encode((new App\Services\Summary($user))->allDebts()), true);
+}

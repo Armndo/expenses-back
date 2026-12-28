@@ -6,7 +6,6 @@ use App\Models\Debt;
 use App\Models\Expense;
 use App\Models\User;
 use App\Services\Summary;
-use Carbon\Carbon;
 use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -19,13 +18,6 @@ use Illuminate\Support\Facades\DB;
  */
 class DebtController extends Controller
 {
-  /** The debts, newest first, each with what has been paid, what is left and its payments, counting every payment registered. */
-  public function index() {
-    $user = User::find(Auth::user()->id);
-
-    return response()->json(["debts" => $this->present($user)]);
-  }
-
   /**
    * Creates a debt. With `from_expense_id` it converts an expense of the user into the debt: the debt takes the amount, date and description
    * of the expense (anything the request sends instead wins) and the expense is deleted, in one transaction. A debt has no category: its
@@ -53,6 +45,7 @@ class DebtController extends Controller
     $data = [
       "person" => $request->input("person"),
       "amount" => $pick("amount", $expense?->amount),
+      "parts" => $request->input("parts"),
       "currency" => $request->input("currency", Summary::baseCurrency()),
       "date" => $pick("date", $expense ? substr((string) $expense->date, 0, 10) : null),
       "description" => $pick("description", $expense?->description),
@@ -92,7 +85,7 @@ class DebtController extends Controller
 
     $data = [];
 
-    foreach (["person", "amount", "currency", "date", "description"] as $key) {
+    foreach (["person", "amount", "parts", "currency", "date", "description"] as $key) {
       $data[$key] = $request->has($key) ? $request->input($key) : $debt->{$key};
     }
 
@@ -128,7 +121,7 @@ class DebtController extends Controller
   }
 
   /**
-   * A person, an amount above zero, a real date, a description that is text or nothing and pesos (the only currency of a debt for now).
+   * A person, an amount above zero, parts that are a whole number or nothing, a real date, a description that is text or nothing and pesos (the only currency of a debt for now).
    */
   private function valid(array $data): bool {
     $person = $data["person"];
@@ -136,6 +129,7 @@ class DebtController extends Controller
 
     return is_string($person) && trim($person) !== "" && mb_strlen($person) <= 255
       && is_numeric($data["amount"]) && (float) $data["amount"] > 0
+      && ($data["parts"] === null || filter_var($data["parts"], FILTER_VALIDATE_INT, ["options" => ["min_range" => 1, "max_range" => 600]]) !== false)
       && $data["currency"] === Summary::baseCurrency()
       && is_string($date) && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $p) === 1 && checkdate((int) $p[2], (int) $p[3], (int) $p[1])
       && ($data["description"] === null || is_string($data["description"]));

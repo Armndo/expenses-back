@@ -447,7 +447,7 @@ class Summary
   /**
    * Every debt of the user, newest first, each with `paid` and `pending` (pesos) and its `payments`: the expenses linked to it, oldest first,
    * with their id, date, amount, description and source. Every payment counts here, also one that is billed later (`next` or a date to come).
-   * It is the list of `GET /debts`.
+   * A debt in `parts` has `next_part`, the number and the amount suggested for the next payment (`null` without parts or nothing left).
    *
    * @return array<int, array<string, mixed>>
    */
@@ -471,7 +471,17 @@ class Summary
       "paid" => $rows[$debt->id]["paid"],
       "pending" => $rows[$debt->id]["pending"],
       "payments" => ($payments[$debt->id] ?? collect())->map(fn(Expense $e) => $e->only(["id", "date", "amount", "description", "source_id"]))->values()->all(),
+      "next_part" => self::nextPart($debt->parts, $rows[$debt->id]["pending"], count($payments[$debt->id] ?? [])),
     ])->values()->all();
+  }
+
+  /** What is left split between the parts still to pay, each payment made counting as one; past the last part it is all that is left. */
+  private static function nextPart(?int $parts, float $pending, int $made): ?array {
+    if ($parts === null || $pending < 0.005) {
+      return null;
+    }
+
+    return ["number" => min($made + 1, $parts), "amount" => round($pending / max($parts - $made, 1), 2)];
   }
 
   /**

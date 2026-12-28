@@ -1,0 +1,27 @@
+<?php
+
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+
+// Postgres rolls back schema changes too, so the migration runs both ways inside the transaction of the test.
+it("turns the names of the debts into people, one per name, and back", function () {
+  $user = User::factory()->create();
+  $migration = require database_path("migrations/2026_12_27_120000_create_people_table.php");
+  $migration->down();
+
+  foreach (["Larry", " larry ", "Beto"] as $name) {
+    DB::table("debts")->insert(["user_id" => $user->id, "person" => $name, "amount" => 100, "date" => "2026-11-10"]);
+  }
+
+  $migration->up();
+
+  $rows = fn() => DB::table("debts")->join("people", "people.id", "debts.person_id")->where("debts.user_id", $user->id)->orderBy("debts.id")->pluck("people.name")->all();
+
+  expect($rows())->toBe(["Larry", "Larry", "Beto"])->and(DB::table("people")->where("user_id", $user->id)->count())->toBe(2);
+
+  $migration->down();
+
+  expect(DB::table("debts")->where("user_id", $user->id)->orderBy("id")->pluck("person")->all())->toBe(["Larry", "Larry", "Beto"]);
+
+  $migration->up();
+});

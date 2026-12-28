@@ -18,6 +18,7 @@ class Debt extends Model
   protected $fillable = [
     "person",
     "amount",
+    "parts",
     "currency",
     "date",
     "description",
@@ -27,13 +28,47 @@ class Debt extends Model
     "created_at",
     "updated_at",
     "user_id",
+    "contact",
   ];
+
+  /** The clients send and read the person by name; `person_id` is worked out when saving. */
+  protected $appends = ["person"];
+
+  protected $with = ["contact"];
+
+  private ?string $newPerson = null;
 
   protected $casts = [
     "amount" => "float",
+    "parts" => "integer",
   ];
 
   public $timestamps = true;
+
+  protected static function booted(): void {
+    static::saving(function (Debt $debt) {
+      if ($debt->newPerson !== null) {
+        $debt->person_id = Person::named($debt->user()->first(), $debt->newPerson)->id;
+      }
+    });
+
+    static::saved(function (Debt $debt) {
+      $debt->newPerson = null;
+      $debt->unsetRelation("contact");
+    });
+  }
+
+  public function getPersonAttribute(): ?string {
+    return $this->newPerson ?? $this->contact?->name;
+  }
+
+  public function setPersonAttribute(string $name): void {
+    $this->newPerson = $name;
+  }
+
+  public function contact() {
+    return $this->belongsTo(Person::class, "person_id");
+  }
 
   public function user() {
     return $this->belongsTo(User::class);

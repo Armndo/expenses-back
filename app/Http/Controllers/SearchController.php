@@ -143,12 +143,12 @@ class SearchController extends Controller
         null::numeric as received_amount, s.currency::text as currency, e.category_id::bigint as category_id, c.name::text as category_name,
         c.alias::text as category_alias, s.id::bigint as source_id, s.name::text as source_name, null::bigint as to_source_id,
         null::text as to_source_name, e.instalments::int as instalments, e.next as next,
-        e.recurs_every::int as recurs_every, e.ends_on as ends_on, s.cutoff::int as cutoff, e.debt_id::bigint as debt_id, d.person::text as person,
+        e.recurs_every::int as recurs_every, e.ends_on as ends_on, s.cutoff::int as cutoff, e.debt_id::bigint as debt_id, pe.name::text as person,
         {$month($effective, 's.cutoff')} as period,
         case when e.instalments is null then null else {$month("$effective + interval '1 month' * (e.instalments - 1)", 's.cutoff')} end as period_last,
         $pesos as pesos,
-        {$text('e.description', 'c.name', 'c.alias', 's.name', 'd.person', 'e.amount::text', "to_char(e.amount, 'FM999999990.00')")} as haystack
-      from expenses e join sources s on s.id = e.source_id left join categories c on c.id = e.category_id left join debts d on d.id = e.debt_id
+        {$text('e.description', 'c.name', 'c.alias', 's.name', 'pe.name', 'e.amount::text', "to_char(e.amount, 'FM999999990.00')")} as haystack
+      from expenses e join sources s on s.id = e.source_id left join categories c on c.id = e.category_id left join debts d on d.id = e.debt_id left join people pe on pe.id = d.person_id
       where s.user_id = ?";
 
     $incomes = "select 'income', i.id::bigint, i.date, i.description::text, i.amount::numeric, null::numeric, s.currency::text, null::bigint,
@@ -167,10 +167,10 @@ class SearchController extends Controller
 
     // A debt has no source, no cutoff and no instalments: it falls in the calendar month of its date, and it is in pesos.
     $debts = "select 'debt', d.id::bigint, d.date, d.description::text, d.amount::numeric, null::numeric, d.currency::text, null::bigint,
-        null::text, null::text, null::bigint, null::text, null::bigint, null::text, null::int, false, null::int, null::date, null::int, d.id::bigint, d.person::text,
+        null::text, null::text, null::bigint, null::text, null::bigint, null::text, null::int, false, null::int, null::date, null::int, d.id::bigint, pe.name::text,
         to_char(d.date, 'YYYY-MM'), null::text, 1::numeric,
-        {$text('d.description', 'd.person', 'd.amount::text', "to_char(d.amount, 'FM999999990.00')")}
-      from debts d
+        {$text('d.description', 'pe.name', 'd.amount::text', "to_char(d.amount, 'FM999999990.00')")}
+      from debts d join people pe on pe.id = d.person_id
       where d.user_id = ?";
 
     return ["$expenses union all $incomes union all $transfers union all $debts", [...$rateBindings, $user->id, $user->id, $user->id, $user->id, $user->id]];
