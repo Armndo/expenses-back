@@ -109,12 +109,12 @@ class DebtController extends Controller
     return response()->json($this->find($user, $debt->id));
   }
 
-  /** Deleting a debt leaves its payments as the ordinary expenses they are (`expenses.debt_id` goes to null). */
+  /** A debt with something paid stays: its payments are unlinked or deleted first, so none is left without saying what it paid. */
   public function destroy($debt_id) {
     $user = User::find(Auth::user()->id);
     $debt = $user->debts()->find($debt_id);
 
-    if (!$debt) {
+    if (!$debt || $debt->payments()->exists()) {
       return response()->json("error", 400);
     }
 

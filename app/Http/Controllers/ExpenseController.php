@@ -248,7 +248,8 @@ class ExpenseController extends Controller
 
   /**
    * The debt this expense would pay (`debt_id`, null for none): one of the user's, and only a plain expense can pay it (an instalment or a
-   * recurring one bills over several periods, so it cannot be told how much of it has been paid).
+   * recurring one bills over several periods, so it cannot be told how much of it has been paid). A debt already paid takes no new
+   * payment; the ones it has can still be edited.
    */
   private function debtAllowed(Request $request, User $user, ?Expense $current): bool {
     $value = fn(string $key) => $request->has($key) ? $request->input($key) : $current?->{$key};
@@ -258,8 +259,10 @@ class ExpenseController extends Controller
       return true;
     }
 
-    return filter_var($debt, FILTER_VALIDATE_INT) !== false && $user->debts()->whereKey((int) $debt)->exists()
-      && $value("instalments") === null && $value("recurs_every") === null;
+    $record = filter_var($debt, FILTER_VALIDATE_INT) !== false ? $user->debts()->find((int) $debt) : null;
+
+    return $record !== null && $value("instalments") === null && $value("recurs_every") === null
+      && ($current?->debt_id === $record->id || round($record->amount - $record->payments()->sum("amount"), 2) > 0);
   }
 
   /** A share says who with `person_id` or with a name in `person`; from here on it is the name. */

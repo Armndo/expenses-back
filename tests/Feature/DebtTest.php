@@ -130,15 +130,16 @@ describe("editing one", function () {
 });
 
 describe("deleting one", function () {
-  it("deletes it and leaves its payments as the ordinary expenses they are", function () {
+  it("keeps one with payments until they are unlinked or deleted", function () {
     $debt = Debt::factory()->for($this->user)->of("Larry", 1000, "2026-11-10")->create();
     $payment = Expense::factory()->for($this->bank)->on("2026-11-20")->create(["amount" => 300, "debt_id" => $debt->id]);
 
+    $this->deleteJson("/debts/{$debt->id}")->assertStatus(400);
+    $this->putJson("/expenses/{$payment->id}", ["debt_id" => null])->assertOk();
     $this->deleteJson("/debts/{$debt->id}")->assertOk();
 
     expect(Debt::find($debt->id))->toBeNull();
     expect([$payment->fresh()->debt_id, $payment->fresh()->amount])->toBe([null, 300.0]);
-    expect($this->getJson("/data?date=2026-11-01")->json("summary.spent"))->toBe(300);
   });
 
   it("does not delete the debt of someone else or one that is not there", function () {
@@ -319,4 +320,15 @@ it("counts in the list of debts a payment that is billed later, which the months
   expect(debtList($this->user)[0])->toMatchArray(["paid" => 400, "pending" => 600]);
   expect($this->getJson("/data?date=2026-12-01")->json("debts.0"))->toMatchArray(["paid" => 0, "pending" => 1000]);
   expect($this->getJson("/data?date=2027-01-01")->json("debts.0"))->toMatchArray(["paid" => 400, "pending" => 600]);
+});
+
+it("takes no new payment once a debt is paid, and its payments can still be edited", function () {
+  $debt = Debt::factory()->for($this->user)->of("Larry", 300, "2026-11-10")->create();
+  $payment = ["source_id" => $this->bank->id, "date" => "2026-11-20", "amount" => 300, "debt_id" => $debt->id];
+  $paid = $this->postJson("/expenses", $payment)->assertStatus(201)->json("id");
+  $plain = $this->postJson("/expenses", ["source_id" => $this->bank->id, "date" => "2026-11-21", "amount" => 50])->json("id");
+
+  $this->postJson("/expenses", ["amount" => 1] + $payment)->assertStatus(400);
+  $this->putJson("/expenses/$plain", ["debt_id" => $debt->id])->assertStatus(400);
+  $this->putJson("/expenses/$paid", ["amount" => 300, "debt_id" => $debt->id])->assertOk();
 });
