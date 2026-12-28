@@ -88,3 +88,9 @@ it("is the same in every month of /data", function () {
 
   expect($other)->toBe(rangeOf($this));
 });
+
+it("reaches what was already lent, which has no account", function () {
+  $this->postJson("/lent", ["person" => "Ana", "amount" => 100, "date" => "2025-03-10"])->assertStatus(201);
+
+  expect(rangeOf($this)["first"])->toBe("2025-03-01");
+});

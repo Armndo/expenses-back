@@ -43,7 +43,13 @@ class PersonController extends Controller
       // Two parts of the same expense become one.
       foreach ($person->debts()->whereNotNull("expense_id")->get() as $share) {
         if ($other = $into->debts()->where("expense_id", $share->expense_id)->first()) {
-          $other->update(["amount" => $other->amount + $share->amount]);
+          $forgiven = round(($other->forgiven ?? 0) + ($share->forgiven ?? 0), 2);
+          $other->forceFill([
+            "amount" => $other->amount + $share->amount,
+            "forgiven" => $forgiven > 0 ? $forgiven : null,
+            // Of two dates the later one: before it, part of this was still owed.
+            "forgiven_on" => max($other->forgiven_on, $share->forgiven_on),
+          ])->save();
           $share->items()->update(["debt_id" => $other->id]);
           $person->collections()->where("debt_id", $share->id)->update(["debt_id" => $other->id]);
           $share->delete();

@@ -202,3 +202,16 @@ it("has no pace without a budget", function () {
 
   expect($response->json("budget_pace"))->toBeNull();
 });
+
+it("counts what was lent in the pace before the budget, as it does once it is active", function () {
+  $user = User::factory()->create();
+  $bank = $user->sources()->create(["name" => "bank"]);
+  Setting::create(["user_id" => $user->id, "balance_start" => "2026-08-01", "budget_start" => "2026-11-01", "monthly_budget" => 1000]);
+  Passport::actingAs($user);
+
+  foreach (["2026-08-05", "2026-09-05", "2026-10-05"] as $date) {
+    $this->postJson("/lent", ["person" => "Ana", "amount" => 500, "date" => $date, "source_id" => $bank->id])->assertStatus(201);
+  }
+
+  expect($this->getJson("/history")->assertOk()->json("budget_pace"))->toEqual(500);
+});

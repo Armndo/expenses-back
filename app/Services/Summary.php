@@ -791,9 +791,11 @@ class Summary
     $moved = Debt::query()->join("sources", "sources.id", "debts.source_id")->where("sources.user_id", $this->user->id)
     ->selectRaw("min(debts.date - coalesce(sources.cutoff, 0)) as first, max(debts.date - coalesce(sources.cutoff, 0)) as last")->toBase()->first();
     $collected = Collection::query()->where("user_id", $this->user->id)->selectRaw("min(date) as first, max(date) as last")->toBase()->first();
+    // What was already lent has no source and is listed by its date.
+    $noted = $this->user->lent()->whereNull("source_id")->whereNull("expense_id")->selectRaw("min(date) as first, max(date) as last")->toBase()->first();
     $other = array_map(
       fn($date) => Carbon::parse($date)->startOfMonth(),
-      array_filter([$moved->first, $moved->last, $collected->first, $collected->last])
+      array_filter([$moved->first, $moved->last, $collected->first, $collected->last, $noted->first, $noted->last])
     );
 
     $first = collect($firsts)->concat($other)->push($now)->min();
@@ -896,7 +898,7 @@ class Summary
 
     $paces = array_map(function (Carbon $m) use ($active) {
       $key = $m->format("Y-m-d");
-      $spent = $active ? $this->netSpent($key) : $this->toBase($this->spentBySource($key));
+      $spent = $active ? $this->netSpent($key) : $this->spent($key);
 
       return $spent - $this->toBase($this->instalmentsBilledBySource($key)) - $this->toBase($this->recurringBilledBySource($key));
     }, array_values($months));

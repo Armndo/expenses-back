@@ -72,6 +72,12 @@ class Source extends Model
       || $this->loans()->exists() || $this->collections()->exists();
   }
 
+  /** Whether it holds what is only kept in pesos: loans, collections or expenses with parts of others. */
+  public function hasOwed(): bool {
+    return $this->loans()->exists() || $this->collections()->exists()
+      || Debt::whereIn("expense_id", $this->expenses()->select("id"))->exists();
+  }
+
   public function getKindAttribute(): string {
     return $this->isCard() ? "card" : "account";
   }

@@ -263,3 +263,66 @@ it("keeps the income of an excess tied to its collection", function () {
   $skipped = $this->postJson("/collections", $body + ["skip_budget" => true])->assertStatus(201)->json("id");
   expect($this->user->collections()->find($skipped)->income->skip_budget)->toBeTrue();
 });
+
+it("does not change the currency of a source with loans, collections or shared expenses", function (string $with) {
+  $source = $this->user->sources()->create(["name" => "other"]);
+
+  match ($with) {
+    "loan" => ($this->lend)(["source_id" => $source->id])->assertStatus(201),
+    "collection" => [($this->lend)(), ($this->collect)(["source_id" => $source->id])->assertStatus(201)],
+    "share" => $this->postJson("/expenses", ["source_id" => $source->id, "date" => "2026-10-10", "amount" => 900,
+      "shares" => [["person" => "Ana", "amount" => 600]]])->assertStatus(201),
+  };
+
+  $this->putJson("/sources/{$source->id}", ["currency" => "USD"])->assertStatus(400);
+  // Sending the one it has is not a change.
+  $this->putJson("/sources/{$source->id}", ["currency" => "MXN", "name" => "renamed"])->assertOk();
+})->with(["loan", "collection", "share"]);
+
+it("does not move a loan with something collected to another person", function () {
+  $loan = ($this->lend)()->json("id");
+  ($this->collect)();
+
+  $this->putJson("/lent/{$loan}", ["person" => "Bob"])->assertStatus(400);
+  $this->putJson("/lent/{$loan}", ["person" => "ana", "amount" => 900])->assertOk();
+  expect($this->user->people()->count())->toBe(1);
+});
+
+it("keeps what was forgiven when two parts of an expense are merged", function () {
+  $this->postJson("/expenses", ["source_id" => $this->bank->id, "date" => "2026-10-10", "amount" => 900,
+    "shares" => [["person" => "Ana", "amount" => 100], ["person" => "Anna", "amount" => 50]]])->assertStatus(201);
+  [$ana, $anna] = $this->user->people()->orderBy("name")->pluck("id")->all();
+  $share = $this->user->lent()->where("person_id", $ana)->sole();
+  $this->postJson("/lent/{$share->id}/forgive", ["date" => "2026-11-01"])->assertOk();
+
+  $this->postJson("/people/{$ana}/merge", ["into" => $anna])->assertOk();
+
+  expect($this->user->lent()->sole()->only(["amount", "forgiven"]))->toEqual(["amount" => 150, "forgiven" => 100])
+    ->and(($this->month)("2026-11")["owed"])->toBe(50);
+});
+
+it("only pays with a collection what is dated up to it", function () {
+  $first = ($this->lend)(["amount" => 100, "date" => "2026-10-02"])->json("id");
+  $id = ($this->collect)(["amount" => 150])->assertStatus(201)->json("id");
+  ($this->lend)(["amount" => 80, "date" => "2026-11-10"]);
+
+  $this->putJson("/collections/{$id}", ["amount" => 160])->assertOk()
+    ->assertJsonPath("excess", 60)->assertJsonPath("items", [["debt_id" => $first, "amount" => 100]]);
+  // Nothing was owed yet on that day.
+  ($this->collect)()->assertStatus(400);
+  // The same day counts.
+  ($this->collect)(["date" => "2026-11-10"])->assertStatus(201)->assertJsonPath("items.0.amount", 80);
+});
+
+it("does not apply a collection anew when only its description changes", function () {
+  $first = ($this->lend)(["amount" => 100, "date" => "2026-10-02"])->json("id");
+  $id = ($this->collect)(["amount" => 150])->assertStatus(201)->json("id");
+  // Written down later with an earlier date: applying anew would pay it first.
+  ($this->lend)(["amount" => 80, "date" => "2026-10-01"]);
+
+  // The web sends the whole form back.
+  $this->putJson("/collections/{$id}", ["person" => "Ana", "amount" => 150, "date" => "2026-11-05", "source_id" => $this->bank->id, "description" => "abono"])
+    ->assertOk()->assertJsonPath("excess", 50)->assertJsonPath("items", [["debt_id" => $first, "amount" => 100]]);
+
+  expect(Collection::sole()->description)->toBe("abono")->and(Income::where("amount", 50)->sole()->description)->toBe("abono");
+});

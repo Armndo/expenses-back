@@ -48,7 +48,8 @@ class SourceController extends Controller
   /**
    * Changes one of the user's sources: only the fields that are sent (`name`, `cutoff`, `currency`, `disabled`). A
    * source is never deleted; `disabled` hides it from the pickers and stops it taking new movements, but its money
-   * still counts. A kind change (account to card or back) is refused when it already has movements.
+   * still counts. A kind change (account to card or back) is refused when it already has movements, and a currency change
+   * when it has loans, collections or shared expenses.
    */
   public function update(Request $request, $source_id) {
     $user = User::find(Auth::user()->id);
@@ -140,6 +141,11 @@ class SourceController extends Controller
 
     if ($request->has("currency")) {
       if (!is_string($request->currency) || !in_array($request->currency, config("expenses.currencies", ["MXN", "USD"]), true)) {
+        return false;
+      }
+
+      // What is lent, collected or shared is in pesos: in another currency it would be converted.
+      if ($current && $request->currency !== $current->currency && $current->hasOwed()) {
         return false;
       }
     }

@@ -82,6 +82,8 @@ class LentController extends Controller
     $source = $sourceId === null ? null : $user->sources()->find((int) $sourceId);
 
     if (!is_string($person) || trim($person) === "" || mb_strlen($person) > 255
+      // With something collected it stays with who paid it.
+      || ($loan && mb_strtolower(trim($person)) !== mb_strtolower($loan->contact->name) && $loan->items()->exists())
       || !is_numeric($amount) || (float) $amount <= 0 || ($loan && round((float) $amount, 2) < $loan->collected())
       || preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $p) !== 1 || !checkdate((int) $p[2], (int) $p[3], (int) $p[1])
       || ($parts !== null && filter_var($parts, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1, "max_range" => 600]]) === false)
