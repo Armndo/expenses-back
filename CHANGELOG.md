@@ -1,3 +1,24 @@
+## 0.17.0 (2026-12-28)
+
+### BREAKING CHANGE
+
+- GET /debts is gone; the debts come in /data.
+
+### Feat
+
+- **debts**: keep a paid debt as it is
+- **lent**: convert a plain expense into a loan
+- **lent**: serve the web of what is owed
+- **lent**: forgive what is owed and search it
+- **lent**: lend money and collect what is owed
+- **debts**: record the parts of others in an expense
+- **debts**: keep the people of the debts in their own table
+
+### Fix
+
+- **lent**: keep a loan or a shared expense before its collections
+- **lent**: keep what is owed consistent
+
 ## 0.16.0 (2026-12-27)
 
 ### BREAKING CHANGE
