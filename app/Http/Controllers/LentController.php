@@ -84,6 +84,8 @@ class LentController extends Controller
     if (!is_string($person) || trim($person) === "" || mb_strlen($person) > 255
       // With something collected it stays with who paid it.
       || ($loan && mb_strtolower(trim($person)) !== mb_strtolower($loan->contact->name) && $loan->items()->exists())
+      // Nor past a collection that pays it: a collection only pays what is dated up to it.
+      || ($loan && $date !== substr((string) $loan->date, 0, 10) && $loan->items()->whereHas("collection", fn($query) => $query->where("date", "<", $date))->exists())
       || !is_numeric($amount) || (float) $amount <= 0 || ($loan && round((float) $amount, 2) < $loan->collected())
       || preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $p) !== 1 || !checkdate((int) $p[2], (int) $p[3], (int) $p[1])
       || ($parts !== null && filter_var($parts, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1, "max_range" => 600]]) === false)

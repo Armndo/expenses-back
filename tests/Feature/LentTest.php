@@ -326,3 +326,18 @@ it("does not apply a collection anew when only its description changes", functio
 
   expect(Collection::sole()->description)->toBe("abono")->and(Income::where("amount", 50)->sole()->description)->toBe("abono");
 });
+
+it("does not move a loan or a shared expense past a collection that pays it", function () {
+  $loan = ($this->lend)()->json("id");
+  $expense = $this->postJson("/expenses", ["source_id" => $this->bank->id, "date" => "2026-10-10", "amount" => 900,
+    "shares" => [["person" => "Beto", "amount" => 600]]])->json("id");
+  ($this->collect)();
+  ($this->collect)(["person" => "Beto"]);
+
+  $this->putJson("/lent/{$loan}", ["date" => "2026-11-06"])->assertStatus(400);
+  $this->putJson("/expenses/{$expense}", ["date" => "2026-11-06"])->assertStatus(400);
+  expect($this->user->lent()->pluck("date")->map(fn($date) => substr($date, 0, 10))->sort()->values()->all())->toBe(["2026-10-05", "2026-10-10"]);
+  // The day of the collection still counts.
+  $this->putJson("/lent/{$loan}", ["date" => "2026-11-05"])->assertOk();
+  $this->putJson("/expenses/{$expense}", ["date" => "2026-11-05"])->assertOk();
+});

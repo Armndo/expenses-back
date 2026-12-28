@@ -100,6 +100,16 @@ class ExpenseController extends Controller
       $expense->fill($request->only("date", "next", "amount", "description", "instalments", "recurs_every", "ends_on", "category_id", "source_id", "debt_id"));
       DB::transaction(function () use ($request, $user, $expense) {
         $expense->save();
+
+        // A part cannot end up dated after a collection that pays it. Read back: the database is what parses the date.
+        if ($expense->wasChanged("date")) {
+          $date = $expense->fresh()->date;
+
+          if ($expense->shares()->whereHas("items.collection", fn($query) => $query->where("date", "<", $date))->exists()) {
+            throw new Exception("collected before that date");
+          }
+        }
+
         $this->saveShares($request, $user, $expense);
       });
     } catch (Exception $e) {
