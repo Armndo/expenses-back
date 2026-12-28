@@ -136,7 +136,7 @@ it("lets the cutoff of a card with movements change and moves its expenses betwe
   // With cutoff 15 an expense of the 10th still belongs to the previous period: it is September's.
   $expense = Expense::factory()->for($card)->on("2026-10-10")->create(["amount" => 100]);
 
-  $in = fn(string $month) => collect($this->getJson("/data?date=$month")->json("expenses"))->firstWhere("id", $card->id)["expenses"];
+  $in = fn(string $month) => collect($this->getJson("/data?date=$month")->json("sources"))->firstWhere("id", $card->id)["expenses"];
 
   expect(collect($in("2026-09-01"))->pluck("id")->all())->toBe([$expense->id])
     ->and($in("2026-10-01"))->toBe([]);
@@ -163,7 +163,7 @@ it("sends the disabled sources in /data with the flags", function () {
   $used = Source::factory()->for($this->user)->create(["name" => "used", "disabled" => true]);
   Expense::factory()->for($used)->on("2026-10-05")->create(["amount" => 40]);
 
-  $sources = collect($this->getJson("/data?date=2026-10-01")->json("expenses"))->keyBy("id");
+  $sources = collect($this->getJson("/data?date=2026-10-01")->json("sources"))->keyBy("id");
 
   expect($sources[$used->id])->toMatchArray(["disabled" => true, "has_movements" => true])
     ->and($sources[$this->source->id])->toMatchArray(["disabled" => false, "has_movements" => false])
@@ -173,7 +173,7 @@ it("sends the disabled sources in /data with the flags", function () {
 it("counts the movements of any month, not only the one shown", function () {
   Income::factory()->for($this->source)->on("2025-01-10")->create();
 
-  $source = collect($this->getJson("/data?date=2026-10-01")->json("expenses"))->firstWhere("id", $this->source->id);
+  $source = collect($this->getJson("/data?date=2026-10-01")->json("sources"))->firstWhere("id", $this->source->id);
 
   expect($source["has_movements"])->toBeTrue();
 });

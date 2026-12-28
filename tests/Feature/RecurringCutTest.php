@@ -23,7 +23,7 @@ function cutCharges($test, Source $source, string $from, string $to): array {
   $found = [];
 
   for ($month = Carbon::parse("$from-01")->subMonth(); $month->lte(Carbon::parse("$to-01")->addMonth()); $month->addMonth()) {
-    $data = $test->getJson("/data?date=" . $month->format("Y-m") . "-01")->assertOk()->json("expenses");
+    $data = $test->getJson("/data?date=" . $month->format("Y-m") . "-01")->assertOk()->json("sources");
     $items = collect($data)->firstWhere("id", $source->id)["expenses"];
 
     foreach ($items as $item) {
@@ -391,7 +391,7 @@ describe("the money of a cut", function () {
 
     return [
       "summary" => collect($data["summary"])->except("recurring")->all(),
-      "balances" => collect($data["expenses"])->mapWithKeys(fn($s) => [$s["name"] => [$s["balance"], $s["previous_balance"]]])->all(),
+      "balances" => collect($data["sources"])->mapWithKeys(fn($s) => [$s["name"] => [$s["balance"], $s["previous_balance"]]])->all(),
       "categories" => collect($data["categories"])->mapWithKeys(fn($c) => [$c["name"] => [$c["expenses_count"], $c["expenses_sum_amount"]]])->all(),
     ];
   }

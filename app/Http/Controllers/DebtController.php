@@ -146,37 +146,7 @@ class DebtController extends Controller
     return collect($this->present($user))->firstWhere("id", $id);
   }
 
-  /**
-   * The debts of the user, newest first, each with `paid` and `pending` (pesos) and its `payments`: the expenses linked to it, oldest first,
-   * with their id, date, amount, description and source. Unlike the months of `/data`, every payment counts here, also one that is billed
-   * later (`next` or a date to come): the forms use it to say how much is still to be paid.
-   */
   private function present(User $user): array {
-    $debts = $user->debts()->orderByDesc("date")->orderByDesc("id")->get();
-
-    if ($debts->isEmpty()) {
-      return [];
-    }
-
-    $linked = Expense::query()
-    ->whereIn("debt_id", $debts->pluck("id")->all())
-    ->orderBy("date")->orderBy("id")
-    ->get(["id", "date", "next", "amount", "description", "source_id", "debt_id"])
-    ->makeVisible("source_id");
-
-    // As of the last month anything happens in: no payment is billed later than the month of its date (a month more with `next`).
-    $latest = $debts->map(fn(Debt $debt) => substr((string) $debt->date, 0, 10))
-    ->concat($linked->map(fn(Expense $e) => Carbon::parse($e->date)->addMonthsNoOverflow($e->next ? 1 : 0)->format("Y-m-d")))
-    ->push(Carbon::now()->format("Y-m-d"))
-    ->max();
-    $rows = collect((new Summary($user))->debtsAsOf(Carbon::parse($latest)->startOfMonth()->format("Y-m-d")))->keyBy(fn($row) => $row["debt"]->id);
-
-    $payments = $linked->groupBy("debt_id");
-
-    return $debts->map(fn(Debt $debt) => $debt->toArray() + [
-      "paid" => $rows[$debt->id]["paid"],
-      "pending" => $rows[$debt->id]["pending"],
-      "payments" => ($payments[$debt->id] ?? collect())->map(fn(Expense $e) => $e->only(["id", "date", "amount", "description", "source_id"]))->values()->all(),
-    ])->values()->all();
+    return (new Summary($user))->allDebts();
   }
 }

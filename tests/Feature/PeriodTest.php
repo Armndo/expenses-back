@@ -126,7 +126,7 @@ it("shows an expense in /data in the month the write says", function (string $so
   $last = $created->json("period_last") ?? $first;
 
   $has = function (string $month) use ($id, $source) {
-    $sources = collect($this->getJson("/data?date=$month-01")->assertOk()->json("expenses"));
+    $sources = collect($this->getJson("/data?date=$month-01")->assertOk()->json("sources"));
     $mine = $sources->firstWhere("id", $this->{$source}->id);
 
     return collect(array_merge($mine["expenses"], $mine["instalments"]))->contains("id", $id);
@@ -150,7 +150,7 @@ it("shows an expense in /data in the month the write says", function (string $so
 it("shows an income in /data in the month the write says", function () {
   $created = $this->postJson("/incomes", ["source_id" => $this->card->id, "date" => "2027-01-10", "amount" => 50, "description" => "refund"])->assertCreated();
   $period = $created->json("period");
-  $incomesOf = fn (string $month) => collect($this->getJson("/data?date=$month-01")->json("expenses"))->firstWhere("id", $this->card->id)["incomes"];
+  $incomesOf = fn (string $month) => collect($this->getJson("/data?date=$month-01")->json("sources"))->firstWhere("id", $this->card->id)["incomes"];
 
   expect($period)->toBe("2026-12")
     ->and(collect($incomesOf($period))->contains("id", $created->json("id")))->toBeTrue()
@@ -159,7 +159,7 @@ it("shows an income in /data in the month the write says", function () {
 
 it("shows a transfer in /data in the month the write says", function () {
   $created = $this->postJson("/transfers", ["from_source_id" => $this->account->id, "to_source_id" => $this->card->id, "amount" => 300, "date" => "2027-01-10"])->assertCreated();
-  $transfersOf = fn (string $month) => collect($this->getJson("/data?date=$month-01")->json("expenses"))->firstWhere("id", $this->account->id)["transfers"];
+  $transfersOf = fn (string $month) => collect($this->getJson("/data?date=$month-01")->json("sources"))->firstWhere("id", $this->account->id)["transfers"];
 
   expect(collect($transfersOf($created->json("period")))->contains("id", $created->json("id")))->toBeTrue()
     ->and(collect($transfersOf("2026-12"))->contains("id", $created->json("id")))->toBeFalse();

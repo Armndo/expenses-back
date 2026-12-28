@@ -169,8 +169,8 @@ it("leaves the budget left empty while a currency has no rate", function () {
 it("leaves the rest of /data as it was", function () {
   $json = $this->getJson("/data?date=2026-10-01")->assertOk()->json();
 
-  expect(array_keys($json))->toBe(["expenses", "categories", "summary", "debts", "range", "rates"])
-    ->and(collect($json["expenses"])->pluck("name")->all())->toBe(["bank", "card"]);
+  expect(array_keys($json))->toBe(["sources", "categories", "summary", "debts", "range", "rates"])
+    ->and(collect($json["sources"])->pluck("name")->all())->toBe(["bank", "card"]);
 });
 
 it("gives back to the budget an income that is not flagged, without touching spent", function () {

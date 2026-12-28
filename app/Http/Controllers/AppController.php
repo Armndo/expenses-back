@@ -63,9 +63,15 @@ class AppController extends Controller
     // whether a card carries debt from earlier periods.
     $previous = $summary->positions(Carbon::parse($start)->subMonth()->format("Y-m-d"));
 
-    $expenses = $sources->map(function ($source) use ($positions, $previous, $start) {
-      // A recurring expense comes in the month of each of its charges, with the date of that charge: the same row every month, like an instalment.
-      $source->expenses->each(fn($e) => $e->recurs_every === null ? null : $e->setAttribute("occurrence_date", Summary::recurringCharge($e, $source->cutoff, $start)));
+    $items = $sources->map(function ($source) use ($positions, $previous, $start) {
+      // A recurring expense and an instalment are the same row in every month they bill: `occurrence_date` is the date of this month's charge.
+      $source->expenses->each(function ($e) use ($source, $start) {
+        if ($e->recurs_every !== null) {
+          $e->setAttribute("occurrence_date", Summary::recurringCharge($e, $source->cutoff, $start));
+        } elseif ($e->instalments !== null) {
+          $e->setAttribute("occurrence_date", Summary::instalmentCharge($e, $source->cutoff, $start));
+        }
+      });
       [$instalments, $regular] = $source->expenses->partition(fn($e) => !is_null($e->instalments));
       $transfers = $source->outgoingTransfers->map(fn($t) => $this->transferItem($t, "out"))
         ->concat($source->incomingTransfers->map(fn($t) => $this->transferItem($t, "in")))
@@ -111,7 +117,7 @@ class AppController extends Controller
     }
 
     return [
-      "expenses" => $expenses,
+      "sources" => $items,
       "categories" => $categories,
       "summary" => $summary->totals($start),
       // The debts made this month, which the table shows in a column of their own (a debt has no source).

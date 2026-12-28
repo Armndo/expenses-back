@@ -181,7 +181,7 @@ describe("the debts of the month in /data", function () {
       ->and($this->getJson("/data?date=2026-12-01")->json("debts.0.pending"))->toBe(12976.12);
   });
 
-  it("is not there before the month of its date, is there from then on while something is left, and goes after it is paid off", function () {
+  it("is not there before the month of its date, is there from then on while something is left, and goes after the month where it is paid off", function () {
     $debt = gpuDebt($this->user, ["amount" => 1000]);
     Expense::factory()->for($this->bank)->on("2026-12-10")->create(["amount" => 400, "debt_id" => $debt->id]);
     Expense::factory()->for($this->bank)->on("2027-01-10")->create(["amount" => 600, "debt_id" => $debt->id]);
@@ -193,8 +193,19 @@ describe("the debts of the month in /data", function () {
       ->and($debts("2026-11"))->toHaveCount(1)
       ->and($debts("2026-12"))->toHaveCount(1)
       ->and($debts("2026-12")[0]["pending"])->toBe(600)
-      ->and($debts("2027-01"))->toBe([])
+      // The month of the payment that settles it still has it, so the form of that payment finds its debt.
+      ->and($debts("2027-01")[0]["pending"])->toBe(0)
       ->and($debts("2027-02"))->toBe([]);
+  });
+
+  it("also says what is left counting every payment, and lists them", function () {
+    $gpu = gpuDebt($this->user, ["amount" => 1000]);
+    Expense::factory()->for($this->bank)->on("2026-12-10")->create(["amount" => 400, "debt_id" => $gpu->id]);
+
+    $november = $this->getJson("/data?date=2026-11-01")->json("debts.0");
+
+    expect($november)->toMatchArray(["paid" => 0, "pending" => 1000, "total_paid" => 400, "total_pending" => 600])
+      ->and(array_column($november["payments"], "amount"))->toBe([400]);
   });
 
   it("keeps a debt that was paid off in the month it was made, and shows it in the months to come when nothing is paid", function () {
@@ -273,7 +284,7 @@ describe("what a debt does not touch", function () {
 
     return [
       "summary" => collect($data["summary"])->except(["total_money", "pending_debts", "debt_payments"])->all(),
-      "sources" => collect($data["expenses"])->mapWithKeys(fn($s) => [$s["name"] => [$s["balance"], $s["previous_balance"]]])->all(),
+      "sources" => collect($data["sources"])->mapWithKeys(fn($s) => [$s["name"] => [$s["balance"], $s["previous_balance"]]])->all(),
       "categories" => collect($data["categories"])->mapWithKeys(fn($c) => [$c["name"] => [$c["expenses_count"], $c["expenses_sum_amount"]]])->all(),
     ];
   }

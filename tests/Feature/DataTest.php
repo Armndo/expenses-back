@@ -11,7 +11,7 @@ use Laravel\Passport\Passport;
 
 /** The source called $name as GET /data returns it for the month of $month. */
 function dataSource($test, string $month, int $source_id): array {
-  return collect($test->getJson("/data?date=$month")->assertOk()->json("expenses"))->firstWhere("id", $source_id);
+  return collect($test->getJson("/data?date=$month")->assertOk()->json("sources"))->firstWhere("id", $source_id);
 }
 
 /** Ids of the cash expenses of a source in a month. */
@@ -184,7 +184,7 @@ describe("categories", function () {
 
     foreach (["2026-07-01", "2026-08-01", "2026-09-01", "2026-10-01", "2026-11-01", "2026-12-01", "2027-01-01"] as $month) {
       $json = $this->getJson("/data?date=$month")->assertOk()->json();
-      $listed = collect($json["expenses"])->flatMap(fn ($s) => [...$s["expenses"], ...$s["instalments"]]);
+      $listed = collect($json["sources"])->flatMap(fn ($s) => [...$s["expenses"], ...$s["instalments"]]);
       $category = collect($json["categories"])->firstWhere("id", $cat->id);
 
       expect($category["expenses_count"])->toBe($listed->count(), $month)
@@ -199,7 +199,7 @@ describe("the month", function () {
     Expense::factory()->for($theirs)->on("2026-10-02")->create();
 
     $source = dataSource($this, "2026-10-01", $this->none->id);
-    $ids = collect($this->getJson("/data?date=2026-10-01")->json("expenses"))->pluck("id")->all();
+    $ids = collect($this->getJson("/data?date=2026-10-01")->json("sources"))->pluck("id")->all();
 
     expect($ids)->toBe([$this->none->id, $this->zero->id, $this->c15->id])
       ->and([$source["expenses_count"], $source["instalments_count"], $source["incomes_count"]])->toBe([0, 0, 0]);
@@ -228,7 +228,7 @@ describe("the month", function () {
     $expense = Expense::factory()->for($this->none)->on("2026-10-02")->create();
     Expense::factory()->for($this->none)->on("2026-09-02")->create();
 
-    $source = collect($this->getJson("/data")->assertOk()->json("expenses"))->firstWhere("id", $this->none->id);
+    $source = collect($this->getJson("/data")->assertOk()->json("sources"))->firstWhere("id", $this->none->id);
 
     expect(collect($source["expenses"])->pluck("id")->all())->toBe([$expense->id]);
 
@@ -322,7 +322,7 @@ describe("transfers", function () {
 
 describe("the kind of a source", function () {
   it("is account without a cutoff and card with any cutoff, even 0", function () {
-    $kinds = collect($this->getJson("/data?date=2026-10-01")->json("expenses"))->pluck("kind", "name")->all();
+    $kinds = collect($this->getJson("/data?date=2026-10-01")->json("sources"))->pluck("kind", "name")->all();
 
     expect($kinds)->toBe(["no cutoff" => "account", "cutoff 0" => "card", "cutoff 15" => "card"]);
   });

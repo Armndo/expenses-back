@@ -85,7 +85,7 @@ it("is the sum of what each card of /data says with its previous balance and its
   Expense::factory()->for($this->card)->on("2026-10-20")->create(["amount" => 90]); // this month's charge is not last month's debt
 
   $data = $this->getJson("/data?date=2026-10-01")->assertOk()->json();
-  $expected = collect($data["expenses"])->where("kind", "card")->sum(function ($source) {
+  $expected = collect($data["sources"])->where("kind", "card")->sum(function ($source) {
     $moved = collect($source["transfers"])->sum("signed_amount");
 
     return max(0, -($source["previous_balance"] + $moved));
@@ -133,7 +133,7 @@ it("is the sum of what each paid card says in its green chip", function () {
   Transfer::factory()->between($this->bank, $this->card)->on("2026-10-06")->create(["amount" => 1000]);
 
   $data = $this->getJson("/data?date=2026-10-01")->assertOk()->json();
-  $expected = collect($data["expenses"])->where("kind", "card")->sum(function ($source) {
+  $expected = collect($data["sources"])->where("kind", "card")->sum(function ($source) {
     $left = max(0, -($source["previous_balance"] + collect($source["transfers"])->sum("signed_amount")));
 
     return $left <= 0.005 && $source["previous_balance"] < -0.005 ? -$source["previous_balance"] : 0;

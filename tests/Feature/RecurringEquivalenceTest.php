@@ -87,7 +87,7 @@ function recurringData(User $user, string $month): array {
 
 /** What /data says about the money of a month, without ids or the lists of rows (those have different rows in each world). */
 function recurringMoney(array $data): array {
-  $sources = collect($data["expenses"])->mapWithKeys(fn($source) => [$source["name"] => [
+  $sources = collect($data["sources"])->mapWithKeys(fn($source) => [$source["name"] => [
     "balance" => $source["balance"],
     "previous_balance" => $source["previous_balance"],
     // What the source bills this month, from its rows: the regular ones and the monthly share of the instalments.

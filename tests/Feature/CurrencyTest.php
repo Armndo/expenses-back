@@ -36,7 +36,7 @@ it("values a source in dollars with the exchange rate", function () {
 
   // 1000 pesos + 100 USD * 17.5; the source itself keeps its own currency.
   expect($data["summary"])->toMatchArray(["cash" => 2750.0, "debt" => 0.0, "total_money" => 2750.0, "missing_rates" => []])
-    ->and(collect($data["expenses"])->firstWhere("name", "dollar app"))->toMatchArray(["currency" => "USD", "balance" => 100.0])
+    ->and(collect($data["sources"])->firstWhere("name", "dollar app"))->toMatchArray(["currency" => "USD", "balance" => 100.0])
     ->and($data["rates"])->toBe(["USD" => 17.5]);
 });
 
@@ -74,8 +74,8 @@ it("moves the balance only by the difference when dollars are converted", functi
 
   expect($before)->toEqual(2785)
     ->and($data["summary"]["total_money"])->toEqual(2780)
-    ->and(collect($data["expenses"])->firstWhere("name", "dollar app")["balance"])->toEqual(0)
-    ->and(collect($data["expenses"])->firstWhere("name", "bank")["balance"])->toEqual(2780);
+    ->and(collect($data["sources"])->firstWhere("name", "dollar app")["balance"])->toEqual(0)
+    ->and(collect($data["sources"])->firstWhere("name", "bank")["balance"])->toEqual(2780);
 });
 
 it("shows each end of a conversion in its own currency", function () {
@@ -83,8 +83,8 @@ it("shows each end of a conversion in its own currency", function () {
   Transfer::factory()->between($this->dollar, $this->bank)->on("2026-10-04")->create(["amount" => 100, "received_amount" => 1780]);
 
   $data = dataOf($this);
-  $out = collect($data["expenses"])->firstWhere("name", "dollar app")["transfers"][0];
-  $in = collect($data["expenses"])->firstWhere("name", "bank")["transfers"][0];
+  $out = collect($data["sources"])->firstWhere("name", "dollar app")["transfers"][0];
+  $in = collect($data["sources"])->firstWhere("name", "bank")["transfers"][0];
 
   expect([$out["direction"], $out["signed_amount"]])->toEqual(["out", -100])
     ->and([$in["direction"], $in["signed_amount"]])->toEqual(["in", 1780]);

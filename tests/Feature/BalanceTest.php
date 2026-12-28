@@ -48,7 +48,7 @@ it("leaves the card at exactly zero after paying what the bank bills for instalm
   }
   Transfer::factory()->between($this->bank, $this->card)->on("2026-09-25")->create(["amount" => 300 + 100.02]);
 
-  $card = collect(balanceData($this, "2026-09-01")["expenses"])->firstWhere("name", "card");
+  $card = collect(balanceData($this, "2026-09-01")["sources"])->firstWhere("name", "card");
 
   expect($card["balance"])->toEqual(0)
     ->and(balanceTotals($this, "2026-09-01")["debt"])->toEqual(0);
@@ -60,7 +60,7 @@ it("rounds an exact half cent the same in the balance and in the category sums",
   Expense::factory()->for($this->card)->on("2026-09-20")->instalments(12)->create(["amount" => 14405.58, "category_id" => $category->id]);
 
   $data = balanceData($this, "2026-09-01");
-  $card = collect($data["expenses"])->firstWhere("name", "card");
+  $card = collect($data["sources"])->firstWhere("name", "card");
 
   expect($card["balance"])->toEqual(-(300 + 1200.47))
     ->and(collect($data["categories"])->firstWhere("id", $category->id)["expenses_sum_amount"])->toEqual(1200.47);
@@ -138,7 +138,7 @@ it("only loses what a conversion fee takes", function () {
 it("shows each source's own position in /data, null before the start month", function () {
   Transfer::factory()->between($this->bank, $this->card)->on("2026-09-20")->create(["amount" => 100]);
 
-  $balances = fn ($month) => collect(balanceData($this, $month)["expenses"])->pluck("balance", "name")->map(fn ($v) => $v === null ? null : round($v, 2))->all();
+  $balances = fn ($month) => collect(balanceData($this, $month)["sources"])->pluck("balance", "name")->map(fn ($v) => $v === null ? null : round($v, 2))->all();
 
   expect($balances("2026-09-01"))->toBe(["bank" => 850.0, "bank 2" => 0.0, "card" => -200.0])
     ->and($balances("2026-08-01"))->toBe(["bank" => null, "bank 2" => null, "card" => null]);
@@ -166,7 +166,7 @@ it("has no cash, debt or balance before the start month", function () {
 it("gives each source the position it had at the close of the previous month", function () {
   Transfer::factory()->between($this->bank, $this->card)->on("2026-10-03")->create(["amount" => 100]);
 
-  $card = fn (string $month) => collect(balanceData($this, $month)["expenses"])->firstWhere("name", "card");
+  $card = fn (string $month) => collect(balanceData($this, $month)["sources"])->firstWhere("name", "card");
 
   // October's previous balance is September's own balance (the card owed 300); October's transfer is not in it.
   expect($card("2026-10-01")["previous_balance"])->toEqual($card("2026-09-01")["balance"])
@@ -175,7 +175,7 @@ it("gives each source the position it had at the close of the previous month", f
 });
 
 it("has no previous balance in the start month or before it", function () {
-  $card = fn (string $month) => collect(balanceData($this, $month)["expenses"])->firstWhere("name", "card");
+  $card = fn (string $month) => collect(balanceData($this, $month)["sources"])->firstWhere("name", "card");
 
   expect($card("2026-09-01")["previous_balance"])->toBeNull()
     ->and($card("2026-08-01")["previous_balance"])->toBeNull();

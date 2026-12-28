@@ -9,7 +9,7 @@ use Laravel\Passport\Passport;
 
 /** The recurring charges in the month `$month` (`YYYY-MM`) of a source: `[occurrence_date => amount]`, from /data. */
 function recurringChargesOf($test, string $month, Source $source): array {
-  $data = $test->getJson("/data?date=$month-01")->assertOk()->json("expenses");
+  $data = $test->getJson("/data?date=$month-01")->assertOk()->json("sources");
   $items = collect($data)->firstWhere("id", $source->id)["expenses"];
 
   return collect($items)->filter(fn($e) => $e["recurs_every"] !== null)->mapWithKeys(fn($e) => [$e["occurrence_date"] => $e["amount"]])->all();
@@ -125,7 +125,7 @@ describe("the charges", function () {
   it("comes with the plain expenses and its rule, not with the instalments", function () {
     $rule = Expense::factory()->for($this->calendar)->recurring(3, "2027-03-05")->on("2026-11-05")->create(["amount" => 450, "category_id" => $this->category->id]);
 
-    $source = collect($this->getJson("/data?date=2026-11-01")->assertOk()->json("expenses"))->firstWhere("id", $this->calendar->id);
+    $source = collect($this->getJson("/data?date=2026-11-01")->assertOk()->json("sources"))->firstWhere("id", $this->calendar->id);
 
     expect($source["instalments"])->toBe([]);
     expect($source["expenses"][0])->toMatchArray([
@@ -169,9 +169,9 @@ describe("the money", function () {
     $january = $this->getJson("/data?date=2027-01-01")->assertOk()->json();
 
     expect($november["summary"]["pending_instalments"])->toBe(0);
-    expect(collect($november["expenses"])->firstWhere("id", $this->account->id)["balance"])->toBe(9800);
+    expect(collect($november["sources"])->firstWhere("id", $this->account->id)["balance"])->toBe(9800);
     // October, November, December and January: four charges.
-    expect(collect($january["expenses"])->firstWhere("id", $this->account->id)["balance"])->toBe(9600);
+    expect(collect($january["sources"])->firstWhere("id", $this->account->id)["balance"])->toBe(9600);
   });
 
   it("shows up in the months to come of /history, until it ends", function () {

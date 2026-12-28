@@ -176,6 +176,20 @@ class Summary
     return $expense->ends_on !== null && $charge->gt(Carbon::parse($expense->ends_on)) ? null : $charge->toDateString();
   }
 
+  /**
+   * The date of the share of an instalment that bills in the month starting at `$start`: the day of the purchase moved forward as many
+   * months as that share is from the first one, like the charges of a recurring expense. Null when no share bills there.
+   */
+  public static function instalmentCharge(Expense $expense, ?int $cutoff, string $start): ?string {
+    $first = self::recurringFirstPeriod($cutoff, $expense->date, (bool) $expense->next);
+    $month = Carbon::parse($start)->startOfMonth();
+    $distance = ($month->year - $first->year) * 12 + $month->month - $first->month;
+
+    return $distance < 0 || $distance >= $expense->instalments
+      ? null
+      : Carbon::parse($expense->date)->addMonthsNoOverflow($distance)->toDateString();
+  }
+
   /** The calendar month (`YYYY-MM`) a transfer counts in: the money moves that day, so the cutoff does not apply. */
   public static function transferPeriod(mixed $date): string {
     return Carbon::parse($date)->format("Y-m");
@@ -431,20 +445,80 @@ class Summary
   }
 
   /**
-   * The debts the table of the month starting at `$start` shows, newest first: the ones made in that calendar month and the ones made before
-   * that still have something left as of that month, each with `paid` and `pending` as of that month (see `debtsAsOf()`). A debt that
-   * is paid off stops showing in the months after the one where it was settled.
+   * Every debt of the user, newest first, each with `paid` and `pending` (pesos) and its `payments`: the expenses linked to it, oldest first,
+   * with their id, date, amount, description and source. Every payment counts here, also one that is billed later (`next` or a date to come).
+   * It is the list of `GET /debts`.
+   *
+   * @return array<int, array<string, mixed>>
+   */
+  public function allDebts(): array {
+    $debts = $this->user->debts()->orderByDesc("date")->orderByDesc("id")->get();
+
+    if ($debts->isEmpty()) {
+      return [];
+    }
+
+    $linked = $this->linkedExpenses($debts->pluck("id")->all());
+    // As of the last month anything happens in: no payment is billed later than the month of its date (a month more with `next`).
+    $latest = $debts->map(fn(Debt $debt) => substr((string) $debt->date, 0, 10))
+    ->concat($linked->map(fn(Expense $e) => Carbon::parse($e->date)->addMonthsNoOverflow($e->next ? 1 : 0)->format("Y-m-d")))
+    ->push(Carbon::now()->format("Y-m-d"))
+    ->max();
+    $rows = collect($this->debtsAsOf(Carbon::parse($latest)->startOfMonth()->format("Y-m-d")))->keyBy(fn($row) => $row["debt"]->id);
+    $payments = $linked->groupBy("debt_id");
+
+    return $debts->map(fn(Debt $debt) => $debt->toArray() + [
+      "paid" => $rows[$debt->id]["paid"],
+      "pending" => $rows[$debt->id]["pending"],
+      "payments" => ($payments[$debt->id] ?? collect())->map(fn(Expense $e) => $e->only(["id", "date", "amount", "description", "source_id"]))->values()->all(),
+    ])->values()->all();
+  }
+
+  /**
+   * The debts of `GET /data` for the month starting at `$start`, newest first: the ones made up to that month that were made in it, still have
+   * something left as of it or have a payment billed in it (so the form of that payment finds its debt). `paid` and `pending` are as of that
+   * month, which is what the table shows; `total_paid` and `total_pending` count every payment, which is what the forms need.
    *
    * @return array<int, array<string, mixed>>
    */
   public function debtsOfMonth(string $start): array {
-    $first = Carbon::parse($start)->startOfMonth()->toDateString();
+    $month = Carbon::parse($start)->startOfMonth();
+    $rows = collect($this->debtsAsOf($start))->keyBy(fn($row) => $row["debt"]->id);
 
-    return collect($this->debtsAsOf($start))
-    ->filter(fn(array $row) => substr((string) $row["debt"]->date, 0, 10) >= $first || $row["pending"] >= 0.005)
-    ->sortBy([[fn(array $a, array $b) => strcmp(substr((string) $b["debt"]->date, 0, 10), substr((string) $a["debt"]->date, 0, 10)), "asc"], [fn(array $a, array $b) => $b["debt"]->id <=> $a["debt"]->id, "asc"]])
-    ->map(fn(array $row) => $row["debt"]->toArray() + ["paid" => $row["paid"], "pending" => $row["pending"]])
+    if ($rows->isEmpty()) {
+      return [];
+    }
+
+    $paidNow = $this->linkedExpenses($rows->keys()->all())
+    ->filter(fn(Expense $e) => self::recurringFirstPeriod($e->cutoff, $e->date, (bool) $e->next)->isSameMonth($month, true))
+    ->pluck("debt_id")->flip();
+
+    return collect($this->allDebts())
+    ->filter(function (array $debt) use ($rows, $paidNow, $month) {
+      if (!isset($rows[$debt["id"]])) {
+        return false;
+      }
+
+      return substr((string) $debt["date"], 0, 10) >= $month->toDateString() || $rows[$debt["id"]]["pending"] >= 0.005 || isset($paidNow[$debt["id"]]);
+    })
+    ->map(fn(array $debt) => array_merge($debt, [
+      "paid" => $rows[$debt["id"]]["paid"],
+      "pending" => $rows[$debt["id"]]["pending"],
+      "total_paid" => $debt["paid"],
+      "total_pending" => $debt["pending"],
+    ]))
     ->values()->all();
+  }
+
+  /** The expenses that pay any of those debts, oldest first, each with the `cutoff` of its source. */
+  private function linkedExpenses(array $debtIds) {
+    return Expense::query()
+    ->join("sources", "sources.id", "expenses.source_id")
+    ->where("sources.user_id", $this->user->id)
+    ->whereIn("expenses.debt_id", $debtIds)
+    ->orderBy("expenses.date")->orderBy("expenses.id")
+    ->get(["expenses.id", "expenses.date", "expenses.next", "expenses.amount", "expenses.description", "expenses.source_id", "expenses.debt_id", "sources.cutoff"])
+    ->makeVisible("source_id");
   }
 
   /** What is still owed to people as of the month starting at `$start`, in pesos (see `debtsAsOf()`). */

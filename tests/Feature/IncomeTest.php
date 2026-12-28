@@ -7,7 +7,7 @@ use Laravel\Passport\Passport;
 
 /** Ids of the incomes /data returns for the first source in the month of $date. */
 function incomeIds($test, string $date, int $source_id): array {
-  $source = collect($test->getJson("/data?date=$date")->assertOk()->json("expenses"))->firstWhere("id", $source_id);
+  $source = collect($test->getJson("/data?date=$date")->assertOk()->json("sources"))->firstWhere("id", $source_id);
 
   expect($source["incomes_count"])->toBe(count($source["incomes"]));
 
@@ -124,7 +124,7 @@ it("puts an income and an expense with the same date in the same month", functio
     $expense = $this->mine->expenses()->create(["date" => $date, "amount" => 1]);
 
     foreach (["2026-09-01", "2026-10-01", "2026-11-01", "2026-12-01"] as $month) {
-      $source = collect($this->getJson("/data?date=$month")->json("expenses"))->firstWhere("id", $this->mine->id);
+      $source = collect($this->getJson("/data?date=$month")->json("sources"))->firstWhere("id", $this->mine->id);
 
       expect(in_array($income->id, collect($source["incomes"])->pluck("id")->all()))
         ->toBe(in_array($expense->id, collect($source["expenses"])->pluck("id")->all()), "$date in $month");
@@ -142,7 +142,7 @@ it("returns the incomes of a month by date descending and id descending", functi
 it("only returns the user's own incomes from /data", function () {
   $this->theirs->incomes()->create(["date" => "2026-10-05", "amount" => 9]);
 
-  $ids = collect($this->getJson("/data?date=2026-10-01")->json("expenses"))->pluck("id")->all();
+  $ids = collect($this->getJson("/data?date=2026-10-01")->json("sources"))->pluck("id")->all();
 
   expect($ids)->toBe([$this->mine->id, $this->myOther->id]);
 });
@@ -173,7 +173,7 @@ it("rejects a skip_budget that is not a boolean", function () {
 it("returns skip_budget with each income in /data", function () {
   $this->mine->incomes()->create(["date" => "2026-10-02", "amount" => 5, "skip_budget" => true]);
 
-  $incomes = collect($this->getJson("/data?date=2026-10-01")->json("expenses"))->firstWhere("id", $this->mine->id)["incomes"];
+  $incomes = collect($this->getJson("/data?date=2026-10-01")->json("sources"))->firstWhere("id", $this->mine->id)["incomes"];
 
   expect(collect($incomes)->pluck("skip_budget")->sort()->values()->all())->toBe([false, true]);
 });

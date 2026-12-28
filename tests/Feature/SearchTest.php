@@ -62,7 +62,7 @@ it("gives a transfer once, with its two accounts and the calendar month", functi
 it("puts every record in the month where /data shows it", function () {
   foreach ($this->getJson("/search")->json("data") as $row) {
     $month = $row["period"] . "-01";
-    $source = collect($this->getJson("/data?date=$month")->assertOk()->json("expenses"))->firstWhere("id", $row["source_id"]);
+    $source = collect($this->getJson("/data?date=$month")->assertOk()->json("sources"))->firstWhere("id", $row["source_id"]);
     $group = ["expense" => $row["instalments"] === null ? "expenses" : "instalments", "income" => "incomes", "transfer" => "transfers"][$row["type"]];
 
     expect(collect($source[$group])->pluck("id")->all())->toContain($row["id"]);

@@ -276,7 +276,7 @@ describe("the expenses that pay a debt", function () {
     $debt = Debt::factory()->for($this->user)->of("Larry", 1000, "2026-11-10")->create();
     Expense::factory()->for($this->bank)->on("2026-11-20")->create(["amount" => 300, "debt_id" => $debt->id]);
 
-    $items = collect($this->getJson("/data?date=2026-11-01")->json("expenses"))->firstWhere("id", $this->bank->id)["expenses"];
+    $items = collect($this->getJson("/data?date=2026-11-01")->json("sources"))->firstWhere("id", $this->bank->id)["expenses"];
 
     expect($items[0]["debt_id"])->toBe($debt->id);
   });
