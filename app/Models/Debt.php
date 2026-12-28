@@ -16,6 +16,8 @@ class Debt extends Model
   protected $dateFormat = "Y-m-d H:i:sO";
 
   protected $fillable = [
+    "direction",
+    "expense_id",
     "person",
     "amount",
     "parts",

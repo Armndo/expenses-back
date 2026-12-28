@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Debt;
 use App\Models\Expense;
+use App\Models\Person;
 use App\Models\User;
 use App\Services\Summary;
 use Exception;
@@ -36,10 +37,13 @@ class DebtController extends Controller
       ->find($request->input("from_expense_id"));
 
       if (!$expense || $expense->instalments !== null || $expense->recurs_every !== null || $expense->debt_id !== null || $expense->amount <= 0
+        || $expense->shares()->exists()
         || ($expense->source->currency !== Summary::baseCurrency() && !$request->has("amount"))) {
         return response()->json("error", 400);
       }
     }
+
+    $this->readPerson($request, $user);
 
     $pick = fn(string $key, mixed $fromExpense) => $request->has($key) ? $request->input($key) : $fromExpense;
     $data = [
@@ -83,6 +87,7 @@ class DebtController extends Controller
       return response()->json("error", 400);
     }
 
+    $this->readPerson($request, $user);
     $data = [];
 
     foreach (["person", "amount", "parts", "currency", "date", "description"] as $key) {
@@ -117,6 +122,13 @@ class DebtController extends Controller
       $debt->delete();
     } catch (Exception $e) {
       return response()->json("error", 400);
+    }
+  }
+
+  /** `person_id`, when sent, says who it is instead of `person`. */
+  private function readPerson(Request $request, User $user): void {
+    if ($request->input("person_id") !== null) {
+      $request->merge(["person" => Person::meant($user, $request->input("person_id"), $request->input("person"))]);
     }
   }
 

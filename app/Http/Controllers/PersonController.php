@@ -40,6 +40,14 @@ class PersonController extends Controller
     }
 
     DB::transaction(function () use ($person, $into) {
+      // Two parts of the same expense become one.
+      foreach ($person->debts()->whereNotNull("expense_id")->get() as $share) {
+        if ($other = $into->debts()->where("expense_id", $share->expense_id)->first()) {
+          $other->update(["amount" => $other->amount + $share->amount]);
+          $share->delete();
+        }
+      }
+
       $person->debts()->update(["person_id" => $into->id]);
       $person->delete();
     });

@@ -59,12 +59,18 @@ class User extends Authenticatable implements OAuthenticatable
     return $this->hasMany(Category::class);
   }
 
+  /** What is owed to the user. */
+  public function lent() {
+    return $this->hasMany(Debt::class)->where("direction", "lent");
+  }
+
   public function people() {
     return $this->hasMany(Person::class);
   }
 
+  /** What the user owes. What is owed to them is in the same table and never comes through here. */
   public function debts() {
-    return $this->hasMany(Debt::class);
+    return $this->hasMany(Debt::class)->where("direction", "owe");
   }
 
   public function sources() {

@@ -28,6 +28,7 @@ class AppController extends Controller
         $query->select("expenses.*")
         ->join("sources", "sources.id", "expenses.source_id")
         ->tap(fn($q) => Summary::billedIn($q, $start))
+        ->with("shares")
         ->orderByDesc("expenses.date")
         ->orderByDesc("expenses.id"),
       "incomes" => fn(HasMany $query) =>
@@ -66,6 +67,10 @@ class AppController extends Controller
     $items = $sources->map(function ($source) use ($positions, $previous, $start) {
       // A recurring expense and an instalment are the same row in every month they bill: `occurrence_date` is the date of this month's charge.
       $source->expenses->each(function ($e) use ($source, $start) {
+        $shares = $e->shares->map(fn($share) => $share->only(["person", "person_id", "amount"]))->all();
+        $e->unsetRelation("shares");
+        $e->setAttribute("shares", $shares);
+
         if ($e->recurs_every !== null) {
           $e->setAttribute("occurrence_date", Summary::recurringCharge($e, $source->cutoff, $start));
         } elseif ($e->instalments !== null) {

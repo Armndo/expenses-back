@@ -171,7 +171,7 @@ class SearchController extends Controller
         to_char(d.date, 'YYYY-MM'), null::text, 1::numeric,
         {$text('d.description', 'pe.name', 'd.amount::text', "to_char(d.amount, 'FM999999990.00')")}
       from debts d join people pe on pe.id = d.person_id
-      where d.user_id = ?";
+      where d.user_id = ? and d.direction = 'owe'";
 
     return ["$expenses union all $incomes union all $transfers union all $debts", [...$rateBindings, $user->id, $user->id, $user->id, $user->id, $user->id]];
   }

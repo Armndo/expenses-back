@@ -3,7 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Http\Controllers\Concerns\ChecksCategories;
+use App\Models\Debt;
 use App\Models\Expense;
+use App\Models\Person;
 use App\Models\Source;
 use App\Services\Summary;
 use App\Models\User;
@@ -23,19 +25,27 @@ class ExpenseController extends Controller
     ->where("id", $request->source_id)
     ->first();
 
+    $this->readShares($request, $user);
+
     // A disabled source takes no new movements, and the category must be the user's and not disabled.
-    if (!$source || $source->disabled || !$this->categoryAllowed($user, $request->category_id, null) || !$this->recurrenceAllowed($request, null) || !$this->debtAllowed($request, $user, null)) {
+    if (!$source || $source->disabled || !$this->categoryAllowed($user, $request->category_id, null) || !$this->recurrenceAllowed($request, null) || !$this->debtAllowed($request, $user, null)
+      || !$this->sharesAllowed($request, $source, null)) {
       return response()->json("error", 400);
     }
 
     try {
-      $expense = $source->expenses()
-      ->create($request->only("date", "next", "amount", "description", "category_id", "instalments", "recurs_every", "ends_on", "debt_id"));
+      $expense = DB::transaction(function () use ($request, $source, $user) {
+        $expense = $source->expenses()
+        ->create($request->only("date", "next", "amount", "description", "category_id", "instalments", "recurs_every", "ends_on", "debt_id"));
+        $this->saveShares($request, $user, $expense);
+
+        return $expense;
+      });
     } catch (Exception $e) {
       return response()->json("error", 400);
     }
 
-    return $this->withPeriod($expense, $source);
+    return $this->withPeriod($expense, $source)->withShares();
   }
 
   public function update(Request $request, $expense_id) {
@@ -73,23 +83,30 @@ class ExpenseController extends Controller
       return response()->json("error", 400);
     }
 
+    $this->readShares($request, $user);
+
     // Changing the category: one of the user's that is not disabled (editing the amount of an old expense is always fine).
     if ($request->has("category_id") && !$this->categoryAllowed($user, $request->category_id, $expense->category_id)) {
       return response()->json("error", 400);
     }
 
-    if (!$this->recurrenceAllowed($request, $expense) || !$this->debtAllowed($request, $user, $expense)) {
+    $target = $user->sources()->find($request->input("source_id", $expense->source_id));
+
+    if (!$this->recurrenceAllowed($request, $expense) || !$this->debtAllowed($request, $user, $expense) || !$this->sharesAllowed($request, $target, $expense)) {
       return response()->json("error", 400);
     }
 
     try {
       $expense->fill($request->only("date", "next", "amount", "description", "instalments", "recurs_every", "ends_on", "category_id", "source_id", "debt_id"));
-      $expense->save();
+      DB::transaction(function () use ($request, $user, $expense) {
+        $expense->save();
+        $this->saveShares($request, $user, $expense);
+      });
     } catch (Exception $e) {
       return response()->json("error", 400);
     }
 
-    return $this->withPeriod($expense, Source::find($expense->source_id));
+    return $this->withPeriod($expense, Source::find($expense->source_id))->withShares();
   }
 
   /** Moving the expense: the target source must belong to the user, and not be disabled unless it is where it already is. */
@@ -112,7 +129,7 @@ class ExpenseController extends Controller
   private function cut(Request $request, User $user, Expense $rule) {
     $occurrence = $request->query("occurrence_date");
 
-    if (!$this->isCharge($rule, $occurrence) || !$this->targetAllowed($request, $user, $rule)) {
+    if (!$this->isCharge($rule, $occurrence) || !$this->targetAllowed($request, $user, $rule) || $request->filled("shares")) {
       return response()->json("error", 400);
     }
 
@@ -233,6 +250,89 @@ class ExpenseController extends Controller
 
     return filter_var($debt, FILTER_VALIDATE_INT) !== false && $user->debts()->whereKey((int) $debt)->exists()
       && $value("instalments") === null && $value("recurs_every") === null;
+  }
+
+  /** A share says who with `person_id` or with a name in `person`; from here on it is the name. */
+  private function readShares(Request $request, User $user): void {
+    $shares = $request->input("shares");
+
+    if (is_array($shares)) {
+      $request->merge(["shares" => array_map(
+        fn($share) => is_array($share) ? [...$share, "person" => Person::meant($user, $share["person_id"] ?? null, $share["person"] ?? null)] : $share,
+        $shares
+      )]);
+    }
+  }
+
+  /**
+   * The parts of others (`shares`, a list of `person` or `person_id` and `amount`; not sent leaves them as they are, empty removes them) once the request
+   * is applied: only on a purchase (not a refund, a recurring expense or a payment of a debt) in pesos, one per person, and together no
+   * more than the expense.
+   */
+  private function sharesAllowed(Request $request, ?Source $source, ?Expense $current): bool {
+    if ($request->has("shares")) {
+      $shares = $request->input("shares") ?? [];
+
+      if (!is_array($shares)) {
+        return false;
+      }
+
+      foreach ($shares as $share) {
+        $person = $share["person"] ?? null;
+        $amount = $share["amount"] ?? null;
+
+        if (!is_string($person) || trim($person) === "" || mb_strlen($person) > 255 || !is_numeric($amount) || (float) $amount <= 0) {
+          return false;
+        }
+      }
+
+      if (count(array_unique(array_map(fn($share) => mb_strtolower(trim($share["person"])), $shares))) !== count($shares)) {
+        return false;
+      }
+    } else {
+      $shares = $current?->shares()->get()->all() ?? [];
+    }
+
+    if (!$shares) {
+      return true;
+    }
+
+    $value = fn(string $key) => $request->has($key) ? $request->input($key) : $current?->{$key};
+    $total = array_sum(array_map(fn($share) => (float) $share["amount"], $shares));
+
+    return $source !== null && $source->currency === Summary::baseCurrency() && $value("recurs_every") === null && $value("debt_id") === null
+      && is_numeric($value("amount")) && round($total, 2) <= round((float) $value("amount"), 2);
+  }
+
+  /** Keeps the record of each person that stays (what gets collected will point to it) and gives them all the date of the expense. */
+  private function saveShares(Request $request, User $user, Expense $expense): void {
+    $date = substr((string) $expense->date, 0, 10);
+
+    if (!$request->has("shares")) {
+      $expense->shares()->update(["date" => $date]);
+
+      return;
+    }
+
+    $current = $expense->shares()->get()->keyBy("person_id");
+    $kept = [];
+
+    foreach ($request->input("shares") ?? [] as $share) {
+      $person = Person::named($user, $share["person"]);
+      $record = $current->get($person->id) ?? new Debt();
+      $record->forceFill([
+        "user_id" => $user->id,
+        "direction" => "lent",
+        "expense_id" => $expense->id,
+        "person_id" => $person->id,
+        "amount" => $share["amount"],
+        "currency" => Summary::baseCurrency(),
+        "date" => $date,
+      ])->save();
+      $kept[] = $record->id;
+    }
+
+    $expense->shares()->whereNotIn("id", $kept)->delete();
   }
 
   /** A real date written as `YYYY-MM-DD`. */
