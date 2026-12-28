@@ -43,6 +43,16 @@ class Source extends Model
     return $this->hasMany(Income::class);
   }
 
+  /** The money lent out of it. */
+  public function loans() {
+    return $this->hasMany(Debt::class)->where("direction", "lent");
+  }
+
+  /** The deposits of what was owed to the user. */
+  public function collections() {
+    return $this->hasMany(Collection::class);
+  }
+
   public function outgoingTransfers() {
     return $this->hasMany(Transfer::class, "from_source_id");
   }
@@ -56,9 +66,10 @@ class Source extends Model
     return $this->cutoff !== null;
   }
 
-  /** Whether any expense, income or transfer (either end) points at this source. */
+  /** Whether any expense, income, transfer (either end), loan or collection points at this source. */
   public function hasMovements(): bool {
-    return $this->expenses()->exists() || $this->incomes()->exists() || $this->outgoingTransfers()->exists() || $this->incomingTransfers()->exists();
+    return $this->expenses()->exists() || $this->incomes()->exists() || $this->outgoingTransfers()->exists() || $this->incomingTransfers()->exists()
+      || $this->loans()->exists() || $this->collections()->exists();
   }
 
   public function getKindAttribute(): string {

@@ -7,6 +7,10 @@ use Illuminate\Support\Facades\DB;
 it("turns the names of the debts into people, one per name, and back", function () {
   $user = User::factory()->create();
   $migration = require database_path("migrations/2026_12_27_120000_create_people_table.php");
+  // The later migrations of the same tables come off first and go back on at the end.
+  $later = array_map(fn($file) => require database_path("migrations/$file"), ["2026_12_27_130000_add_lent_to_debts_table.php", "2026_12_27_140000_create_collections_tables.php"]);
+  $later[1]->down();
+  $later[0]->down();
   $migration->down();
 
   foreach (["Larry", " larry ", "Beto"] as $name) {
@@ -24,4 +28,6 @@ it("turns the names of the debts into people, one per name, and back", function 
   expect(DB::table("debts")->where("user_id", $user->id)->orderBy("id")->pluck("person")->all())->toBe(["Larry", "Larry", "Beto"]);
 
   $migration->up();
+  $later[0]->up();
+  $later[1]->up();
 });

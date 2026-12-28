@@ -18,6 +18,8 @@ class Debt extends Model
   protected $fillable = [
     "direction",
     "expense_id",
+    "source_id",
+    "category_id",
     "person",
     "amount",
     "parts",
@@ -31,6 +33,12 @@ class Debt extends Model
     "updated_at",
     "user_id",
     "contact",
+    // Of the records owed to the user; a debt has none of them.
+    "direction",
+    "expense_id",
+    "source_id",
+    "category_id",
+    "items",
   ];
 
   /** The clients send and read the person by name; `person_id` is worked out when saving. */
@@ -74,6 +82,15 @@ class Debt extends Model
 
   public function user() {
     return $this->belongsTo(User::class);
+  }
+
+  /** What has been collected of it, when it is owed to the user. */
+  public function items() {
+    return $this->hasMany(CollectionItem::class);
+  }
+
+  public function collected(): float {
+    return round((float) $this->items()->sum("amount"), 2);
   }
 
   /** The expenses that pay it. */

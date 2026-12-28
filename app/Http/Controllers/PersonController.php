@@ -44,11 +44,14 @@ class PersonController extends Controller
       foreach ($person->debts()->whereNotNull("expense_id")->get() as $share) {
         if ($other = $into->debts()->where("expense_id", $share->expense_id)->first()) {
           $other->update(["amount" => $other->amount + $share->amount]);
+          $share->items()->update(["debt_id" => $other->id]);
+          $person->collections()->where("debt_id", $share->id)->update(["debt_id" => $other->id]);
           $share->delete();
         }
       }
 
       $person->debts()->update(["person_id" => $into->id]);
+      $person->collections()->update(["person_id" => $into->id]);
       $person->delete();
     });
 
@@ -59,7 +62,7 @@ class PersonController extends Controller
     $user = User::find(Auth::user()->id);
     $person = $user->people()->find($person_id);
 
-    if (!$person || $person->debts()->exists()) {
+    if (!$person || $person->debts()->exists() || $person->collections()->exists()) {
       return response()->json("error", 400);
     }
 

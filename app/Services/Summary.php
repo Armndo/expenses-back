@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\Collection;
+use App\Models\CollectionItem;
 use App\Models\Debt;
 use App\Models\Expense;
 use App\Models\Income;
@@ -47,6 +49,8 @@ class Summary
 
   /** @var array<int, string>|null */
   private ?array $currencies = null;
+
+  private ?\Illuminate\Support\Collection $lentRecords = null;
 
   public function __construct(private User $user) {}
 
@@ -258,7 +262,126 @@ class Summary
 
   /** The spent of the period starting at `$start`, in pesos, minus the incomes that count for the budget. */
   private function netSpent(string $start): float {
-    return $this->toBase($this->spentBySource($start)) - $this->toBase($this->budgetIncomeBySource($start));
+    return $this->spent($start) - $this->toBase($this->budgetIncomeBySource($start));
+  }
+
+  /**
+   * What was spent in the month, in pesos: what the expenses bill plus what was lent out, less what was collected of what others owe.
+   * Money counts when it leaves and is given back when it returns, so a month that collects more than it spends is negative.
+   */
+  private function spent(string $start): float {
+    return round($this->toBase($this->spentBySource($start))
+      + $this->toBase($this->loansBySource($start, $start))
+      - $this->toBase($this->collectedBySource($start, $start)), 2);
+  }
+
+  /** Loans that leave each source from the period starting at `$first` to the one starting at `$start`: by its cutoff, like expenses. */
+  private function loansBySource(string $first, string $start): array {
+    return Debt::query()
+    ->join("sources", "sources.id", "debts.source_id")
+    ->where("sources.user_id", $this->user->id)
+    ->whereRaw("debts.date between " . self::period($first)[0] . " and " . self::period($start)[1])
+    ->selectRaw("debts.source_id as source_id, sum(debts.amount::numeric) as total")
+    ->groupBy("debts.source_id")
+    ->pluck("total", "source_id")->all();
+  }
+
+  /** What arrives in each source from those who owe: by the calendar month of its date, like a transfer. */
+  private function collectedBySource(string $first, string $last): array {
+    return Collection::query()
+    ->where("user_id", $this->user->id)
+    ->whereRaw(self::calendarRange("collections.date", $first, $last))
+    ->selectRaw("source_id, sum(amount::numeric) as total")
+    ->groupBy("source_id")
+    ->pluck("total", "source_id")->all();
+  }
+
+  /**
+   * What the month adds to and takes off each category besides its expenses, in pesos (`[category id => amount]`): the loans billed
+   * in it, less what was collected in it of loans and of parts of expenses, in the category of the loan or of the expense.
+   */
+  public function categoryAdjustments(string $start): array {
+    $totals = [];
+    $add = function ($rows, int $sign) use (&$totals) {
+      foreach ($rows as $category => $total) {
+        $totals[$category] = ($totals[$category] ?? 0.0) + $sign * (float) $total;
+      }
+    };
+
+    $add(Debt::query()
+    ->join("sources", "sources.id", "debts.source_id")
+    ->where("sources.user_id", $this->user->id)
+    ->whereNotNull("debts.category_id")
+    ->whereRaw("debts.date between " . self::period($start)[0] . " and " . self::period($start)[1])
+    ->selectRaw("debts.category_id as category, sum(debts.amount::numeric) as total")
+    ->groupBy("debts.category_id")
+    ->pluck("total", "category"), 1);
+
+    $add(CollectionItem::query()
+    ->join("collections", "collections.id", "collection_items.collection_id")
+    ->join("debts", "debts.id", "collection_items.debt_id")
+    ->leftJoin("expenses", "expenses.id", "debts.expense_id")
+    ->where("collections.user_id", $this->user->id)
+    ->whereRaw(self::calendarRange("collections.date", $start, $start))
+    ->whereRaw("coalesce(expenses.category_id, debts.category_id) is not null")
+    ->selectRaw("coalesce(expenses.category_id, debts.category_id) as category, sum(collection_items.amount::numeric) as total")
+    ->groupByRaw("coalesce(expenses.category_id, debts.category_id)")
+    ->pluck("total", "category"), -1);
+
+    return $totals;
+  }
+
+  /** What is owed to the user as of the month starting at `$start`: what was recorded up to it less what was collected up to it. */
+  private function pendingLent(string $start): float {
+    return round(array_sum(array_column($this->lentAsOf($start), "pending")), 2);
+  }
+
+  /** @return array<int, array{debt: Debt, paid: float, pending: float}> */
+  private function lentAsOf(string $start): array {
+    $end = Carbon::parse($start)->endOfMonth()->toDateString();
+
+    return ($this->lentRecords ??= $this->user->lent()->with("items.collection")->orderByDesc("date")->orderByDesc("id")->get())
+    ->filter(fn(Debt $debt) => substr((string) $debt->date, 0, 10) <= $end)
+    ->map(function (Debt $debt) use ($end) {
+      $paid = round($debt->items->filter(fn($item) => substr((string) $item->collection->date, 0, 10) <= $end)->sum("amount"), 2);
+
+      return ["debt" => $debt, "paid" => $paid, "pending" => round(max(0.0, $debt->amount - $paid), 2)];
+    })
+    ->values()->all();
+  }
+
+  /**
+   * What `GET /data` says is owed to the user, newest first: the records made up to the month that were made in it, still have
+   * something left as of it or were collected in it. Like the debts, `paid` and `pending` are as of the month and `total_paid` and
+   * `total_pending` count every collection.
+   */
+  public function lentOfMonth(string $start): array {
+    $month = Carbon::parse($start)->startOfMonth();
+
+    return collect($this->lentAsOf($start))
+    ->filter(fn($row) => substr((string) $row["debt"]->date, 0, 10) >= $month->toDateString() || $row["pending"] >= 0.005
+      || $row["debt"]->items->contains(fn($item) => Carbon::parse($item->collection->date)->isSameMonth($month, true)))
+    ->map(function ($row) {
+      $debt = $row["debt"];
+      $total = round($debt->items->sum("amount"), 2);
+      $left = round(max(0.0, $debt->amount - $total), 2);
+      $payments = $debt->items->sortBy(fn($item) => [(string) $item->collection->date, $item->id])->values()->map(fn($item) => [
+        "collection_id" => $item->collection_id,
+        "date" => $item->collection->date,
+        "amount" => $item->amount,
+        "source_id" => $item->collection->source_id,
+      ])->all();
+
+      return $debt->only(["id", "person", "person_id", "amount", "parts", "date", "description", "source_id", "category_id", "expense_id"]) + [
+        "paid" => $row["paid"],
+        "pending" => $row["pending"],
+        "total_paid" => $total,
+        "total_pending" => $left,
+        "payments" => $payments,
+        "next_part" => self::nextPart($debt->parts, $left, count($payments)),
+      ];
+    })
+    ->values()->all();
   }
 
   /** Currency every amount is converted to (its rate is always 1). */
@@ -342,6 +465,9 @@ class Summary
       $add($this->spentBySource($m->format("Y-m-d")), -1);
     }
 
+    $add($this->loansBySource($first, $start), -1);
+    $add($this->collectedBySource($first, $start), 1);
+
     $add($this->transfersOut($first, $start), -1);
     $add($this->transfersIn($first, $start), 1);
 
@@ -369,7 +495,10 @@ class Summary
    */
   public function totals(string $start): array {
     $totals = [
-      "spent" => $this->toBase($this->spentBySource($start)),
+      "spent" => $this->spent($start),
+      // Lent out this month and collected in it: the first is part of `spent` and the second is taken off it.
+      "lent" => $this->toBase($this->loansBySource($start, $start)),
+      "collected" => $this->toBase($this->collectedBySource($start, $start)),
       // What the recurring expenses bill this month: already part of `spent`, which it breaks down like the instalments.
       "recurring" => $this->toBase($this->recurringBilledBySource($start)),
       // What the expenses that pay debts bill this month: also part of `spent`, which it breaks down like `recurring`.
@@ -379,6 +508,8 @@ class Summary
       "debt" => null,
       "pending_instalments" => null,
       "pending_debts" => null,
+      // What is owed to the user as of the month: told apart, never part of the balance.
+      "pending_lent" => $this->pendingLent($start),
       "total_money" => null,
       "last_month_owed" => null,
       "last_month_paid" => null,
@@ -552,6 +683,11 @@ class Summary
     }
 
     $in = $this->transfersIn($start, $start);
+
+    // What someone pays straight into a card is a payment to it too.
+    foreach ($this->collectedBySource($start, $start) as $source_id => $total) {
+      $in[$source_id] = (float) ($in[$source_id] ?? 0) + (float) $total;
+    }
     $out = $this->transfersOut($start, $start);
     $owed = [];
     $paid = [];
@@ -640,8 +776,16 @@ class Summary
       $this->budget() !== null ? $this->budgetStart() : null,
     ]);
 
-    $first = collect($firsts)->push($now)->min();
-    $last = collect([$row?->last ? Carbon::parse($row->last)->startOfMonth() : null, $now, ...$this->recurringReach($now)])->filter()->max();
+    $moved = Debt::query()->join("sources", "sources.id", "debts.source_id")->where("sources.user_id", $this->user->id)
+    ->selectRaw("min(debts.date - coalesce(sources.cutoff, 0)) as first, max(debts.date - coalesce(sources.cutoff, 0)) as last")->toBase()->first();
+    $collected = Collection::query()->where("user_id", $this->user->id)->selectRaw("min(date) as first, max(date) as last")->toBase()->first();
+    $other = array_map(
+      fn($date) => Carbon::parse($date)->startOfMonth(),
+      array_filter([$moved->first, $moved->last, $collected->first, $collected->last])
+    );
+
+    $first = collect($firsts)->concat($other)->push($now)->min();
+    $last = collect([$row?->last ? Carbon::parse($row->last)->startOfMonth() : null, $now, ...$this->recurringReach($now), ...$other])->filter()->max();
 
     return ["first" => $first->format("Y-m-d"), "last" => $last->format("Y-m-d")];
   }

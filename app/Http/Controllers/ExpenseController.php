@@ -293,6 +293,19 @@ class ExpenseController extends Controller
       $shares = $current?->shares()->get()->all() ?? [];
     }
 
+    // What has been collected of a part stays covered: the collection is changed or deleted first.
+    if ($request->has("shares")) {
+      $sent = collect($shares)->mapWithKeys(fn($share) => [mb_strtolower(trim($share["person"])) => (float) $share["amount"]]);
+
+      foreach ($current?->shares()->get() ?? [] as $share) {
+        $collected = $share->collected();
+
+        if ($collected > 0 && round($sent->get(mb_strtolower($share->person), 0.0), 2) < $collected) {
+          return false;
+        }
+      }
+    }
+
     if (!$shares) {
       return true;
     }
@@ -373,6 +386,10 @@ class ExpenseController extends Controller
 
         return;
       }
+    }
+
+    if ($expense->shares()->whereHas("items")->exists()) {
+      return response()->json("error", 400);
     }
 
     try {

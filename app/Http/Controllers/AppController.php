@@ -37,6 +37,18 @@ class AppController extends Controller
         ->whereRaw("incomes.date between $periodStart and $periodEnd")
         ->orderByDesc("incomes.date")
         ->orderByDesc("incomes.id"),
+      // Loans bill by the cutoff, like expenses; collections count by calendar month, like transfers.
+      "loans" => fn(HasMany $query) =>
+        $query->select("debts.*")
+        ->join("sources", "sources.id", "debts.source_id")
+        ->whereRaw("debts.date between $periodStart and $periodEnd")
+        ->orderByDesc("debts.date")
+        ->orderByDesc("debts.id"),
+      "collections" => fn(HasMany $query) =>
+        $query->whereRaw(Summary::calendarRange("collections.date", $start, $start))
+        ->with("contact")
+        ->orderByDesc("date")
+        ->orderByDesc("id"),
       "outgoingTransfers" => fn(HasMany $query) =>
         $query->select("transfers.*")
         ->whereRaw(Summary::calendarRange("transfers.date", $start, $start))
@@ -52,7 +64,7 @@ class AppController extends Controller
         $query->whereRaw("incomes.date between $periodStart and $periodEnd")
     ])
     // Whether the source has any movement at all (not only this month's): the clients lock the kind of a source that has some.
-    ->withExists(["expenses as has_expenses", "incomes as has_incomes", "outgoingTransfers as has_outgoing", "incomingTransfers as has_incoming"])
+    ->withExists(["expenses as has_expenses", "incomes as has_incomes", "outgoingTransfers as has_outgoing", "incomingTransfers as has_incoming", "loans as has_loans", "collections as has_collections"])
     ->orderBy("sources.id")
     ->get();
 
@@ -83,8 +95,12 @@ class AppController extends Controller
         ->sortBy([["date", "desc"], ["id", "desc"]])->values();
       $arr = $source->toArray();
       unset($arr["outgoing_transfers"], $arr["incoming_transfers"]);
-      $arr["has_movements"] = $source->has_expenses || $source->has_incomes || $source->has_outgoing || $source->has_incoming;
-      unset($arr["has_expenses"], $arr["has_incomes"], $arr["has_outgoing"], $arr["has_incoming"]);
+      $arr["has_movements"] = $source->has_expenses || $source->has_incomes || $source->has_outgoing || $source->has_incoming || $source->has_loans || $source->has_collections;
+      unset($arr["has_expenses"], $arr["has_incomes"], $arr["has_outgoing"], $arr["has_incoming"], $arr["has_loans"], $arr["has_collections"]);
+      $arr["loans"] = $source->loans->map(fn($loan) => $loan->only(["id", "person", "person_id", "amount", "date", "description", "category_id"]))->all();
+      $arr["collections"] = $source->collections->map(fn($c) => [
+        "id" => $c->id, "person" => $c->contact->name, "person_id" => $c->person_id, "amount" => $c->amount, "date" => $c->date, "description" => $c->description,
+      ])->all();
       $arr["expenses"] = $regular->values()->toArray();
       $arr["expenses_count"] = $regular->count();
       $arr["instalments"] = $instalments->values()->toArray();
@@ -109,13 +125,17 @@ class AppController extends Controller
     ])
     ->get();
 
+    $adjustments = $summary->categoryAdjustments($start);
+
     foreach ($categories as $category) {
       [$instalments, $regular] = $category->expenses->partition(fn($e) => !is_null($e->instalments));
       $category->expenses_count = $regular->count() + $instalments->count();
       // In pesos: an expense of a source in another currency counts with that currency's rate.
       $category->expenses_sum_amount = round(
         $regular->sum(fn($e) => $summary->convert($e->amount, $e->source_id) ?? 0)
-        + $instalments->sum(fn($e) => $summary->convert(Summary::share($e->amount, $e->instalments), $e->source_id) ?? 0),
+        + $instalments->sum(fn($e) => $summary->convert(Summary::share($e->amount, $e->instalments), $e->source_id) ?? 0)
+        // Loans add and collections take off (both in pesos).
+        + ($adjustments[$category->id] ?? 0),
         2
       );
       $category->makeHidden(["expenses"]);
@@ -127,6 +147,8 @@ class AppController extends Controller
       "summary" => $summary->totals($start),
       // The debts made this month, which the table shows in a column of their own (a debt has no source).
       "debts" => $summary->debtsOfMonth($start),
+      // What is owed to the user.
+      "lent" => $summary->lentOfMonth($start),
       // Everyone, for the suggestions of the forms.
       "people" => $user->people()->orderByRaw("lower(name)")->get(),
       "range" => $summary->range(),

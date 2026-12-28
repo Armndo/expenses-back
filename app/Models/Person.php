@@ -33,6 +33,10 @@ class Person extends Model
     return filter_var($id, FILTER_VALIDATE_INT) === false ? null : $user->people()->find((int) $id)?->name;
   }
 
+  public function collections() {
+    return $this->hasMany(Collection::class);
+  }
+
   /** The person of the user with that name, created when there is none. */
   public static function named(User $user, string $name): self {
     $name = trim($name);

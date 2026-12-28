@@ -27,8 +27,13 @@ it("records what each person owes of the expense, and gives it back with the exp
 
 it("does not move any money, and is not something the user owes", function () {
   $expense = $this->postJson("/expenses", ($this->dinner)(["shares" => []]))->json();
-  $money = fn() => collect($this->getJson("/data?date=2026-11-01")->json())->only(["summary", "categories", "debts"])->all();
-  $history = fn() => $this->getJson("/history")->json();
+  $money = function () {
+    $data = $this->getJson("/data?date=2026-11-01")->json();
+
+    return [collect($data["summary"])->except("pending_lent")->all(), $data["categories"], $data["debts"]];
+  };
+  // What is owed to the user is told, and changes nothing else.
+  $history = fn() => collect($this->getJson("/history")->json("months"))->map(fn($row) => collect($row)->except("pending_lent")->all())->all();
   [$before, $months] = [$money(), $history()];
 
   $this->putJson("/expenses/{$expense['id']}", ["shares" => ($this->dinner)()["shares"]])->assertOk();

@@ -64,6 +64,10 @@ class User extends Authenticatable implements OAuthenticatable
     return $this->hasMany(Debt::class)->where("direction", "lent");
   }
 
+  public function collections() {
+    return $this->hasMany(Collection::class);
+  }
+
   public function people() {
     return $this->hasMany(Person::class);
   }

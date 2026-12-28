@@ -1,0 +1,85 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Controllers\Concerns\ChecksCategories;
+use App\Models\Debt;
+use App\Models\Person;
+use App\Models\User;
+use App\Services\Summary;
+use Exception;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+/**
+ * Money lent: a `lent` record with no expense. With `source_id` the money left that account or card and counts as spent; without it
+ * (`Already lent`) it only writes down what was already owed. The parts of others in an expense are managed with the expense.
+ * The errors are a 400 with the body `"error"`, as in the other controllers.
+ */
+class LentController extends Controller
+{
+  use ChecksCategories;
+
+  public function store(Request $request) {
+    return $this->save($request, User::find(Auth::user()->id), null);
+  }
+
+  public function update(Request $request, $lent_id) {
+    $user = User::find(Auth::user()->id);
+    $loan = $user->lent()->whereNull("expense_id")->find($lent_id);
+
+    return $loan ? $this->save($request, $user, $loan) : response()->json("error", 400);
+  }
+
+  public function destroy($lent_id) {
+    $user = User::find(Auth::user()->id);
+    $loan = $user->lent()->whereNull("expense_id")->find($lent_id);
+
+    // With something collected, the collection goes first.
+    if (!$loan || $loan->items()->exists()) {
+      return response()->json("error", 400);
+    }
+
+    $loan->delete();
+  }
+
+  private function save(Request $request, User $user, ?Debt $loan) {
+    $value = fn(string $key) => $request->has($key) ? $request->input($key) : $loan?->{$key};
+    $person = $request->input("person_id") !== null
+      ? Person::meant($user, $request->input("person_id"), null)
+      : $value("person");
+    $amount = $value("amount");
+    $date = substr((string) $value("date"), 0, 10);
+    $parts = $value("parts");
+    $description = $value("description");
+    $category = $value("category_id");
+    $sourceId = $value("source_id");
+    $source = $sourceId === null ? null : $user->sources()->find((int) $sourceId);
+
+    if (!is_string($person) || trim($person) === "" || mb_strlen($person) > 255
+      || !is_numeric($amount) || (float) $amount <= 0 || ($loan && round((float) $amount, 2) < $loan->collected())
+      || preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $p) !== 1 || !checkdate((int) $p[2], (int) $p[3], (int) $p[1])
+      || ($parts !== null && filter_var($parts, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1, "max_range" => 600]]) === false)
+      || ($description !== null && !is_string($description))
+      // The account: the user's, in pesos, and not a disabled one unless it is where the loan already was.
+      || ($sourceId !== null && (!$source || $source->currency !== Summary::baseCurrency() || ($source->disabled && $source->id !== $loan?->source_id)))
+      // A category is for what counts as spent, which what has no account never does.
+      || ($category !== null && ($source === null || !$this->categoryAllowed($user, $category, $loan?->category_id)))) {
+      return response()->json("error", 400);
+    }
+
+    $created = $loan === null;
+    $loan ??= new Debt();
+
+    try {
+      $loan->forceFill(["user_id" => $user->id, "direction" => "lent", "amount" => $amount, "parts" => $parts, "date" => $date,
+        "description" => $description, "source_id" => $source?->id, "category_id" => $category, "currency" => Summary::baseCurrency()]);
+      $loan->person = $person;
+      $loan->save();
+    } catch (Exception $e) {
+      return response()->json("error", 400);
+    }
+
+    return response()->json($loan->only(["id", "person", "person_id", "amount", "parts", "date", "description", "source_id", "category_id"]), $created ? 201 : 200);
+  }
+}
