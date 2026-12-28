@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Http\Controllers\Concerns\ChecksCategories;
+use App\Models\Expense;
 use App\Models\Debt;
 use App\Models\Person;
 use App\Models\User;
@@ -10,6 +11,7 @@ use App\Services\Summary;
 use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Money lent: a `lent` record with no expense. With `source_id` the money left that account or card and counts as spent; without it
@@ -20,8 +22,29 @@ class LentController extends Controller
 {
   use ChecksCategories;
 
+  /**
+   * Creates a loan. With `from_expense_id` it converts an expense of the user into it: the loan takes the account, amount, date, category and
+   * description of the expense (anything the request sends instead wins) and the expense is deleted, in one transaction. A loan leaves its
+   * account and counts in `spent` like an expense, so nothing else changes. Only a plain expense, not a refund, not billed next period (a loan
+   * has no `next`), not shared and not one that pays a debt can be converted.
+   */
   public function store(Request $request) {
-    return $this->save($request, User::find(Auth::user()->id), null);
+    $user = User::find(Auth::user()->id);
+
+    if (!$request->filled("from_expense_id")) {
+      return $this->save($request, $user, null);
+    }
+
+    $expense = Expense::query()
+    ->whereHas("source", fn($query) => $query->where("user_id", $user->id))
+    ->find($request->input("from_expense_id"));
+
+    if (!$expense || $expense->instalments !== null || $expense->recurs_every !== null || $expense->debt_id !== null || $expense->next
+      || $expense->amount <= 0 || $expense->shares()->exists()) {
+      return response()->json("error", 400);
+    }
+
+    return $this->save($request, $user, null, $expense);
   }
 
   public function update(Request $request, $lent_id) {
@@ -68,8 +91,10 @@ class LentController extends Controller
     $record->forceFill(["forgiven" => null, "forgiven_on" => null])->save();
   }
 
-  private function save(Request $request, User $user, ?Debt $loan) {
-    $value = fn(string $key) => $request->has($key) ? $request->input($key) : $loan?->{$key};
+  private function save(Request $request, User $user, ?Debt $loan, ?Expense $expense = null) {
+    // What the request does not send stays as the loan has it, or comes from the expense that is converted.
+    $from = $loan ?? $expense;
+    $value = fn(string $key) => $request->has($key) ? $request->input($key) : $from?->{$key};
     $person = $request->input("person_id") !== null
       ? Person::meant($user, $request->input("person_id"), null)
       : $value("person");
@@ -91,9 +116,9 @@ class LentController extends Controller
       || ($parts !== null && filter_var($parts, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1, "max_range" => 600]]) === false)
       || ($description !== null && !is_string($description))
       // The account: the user's, in pesos, and not a disabled one unless it is where the loan already was.
-      || ($sourceId !== null && (!$source || $source->currency !== Summary::baseCurrency() || ($source->disabled && $source->id !== $loan?->source_id)))
+      || ($sourceId !== null && (!$source || $source->currency !== Summary::baseCurrency() || ($source->disabled && $source->id !== $from?->source_id)))
       // A category is for what counts as spent, which what has no account never does.
-      || ($category !== null && ($source === null || !$this->categoryAllowed($user, $category, $loan?->category_id)))) {
+      || ($category !== null && ($source === null || !$this->categoryAllowed($user, $category, $from?->category_id)))) {
       return response()->json("error", 400);
     }
 
@@ -104,7 +129,10 @@ class LentController extends Controller
       $loan->forceFill(["user_id" => $user->id, "direction" => "lent", "amount" => $amount, "parts" => $parts, "date" => $date,
         "description" => $description, "source_id" => $source?->id, "category_id" => $category, "currency" => Summary::baseCurrency()]);
       $loan->person = $person;
-      $loan->save();
+      DB::transaction(function () use ($loan, $expense) {
+        $loan->save();
+        $expense?->delete();
+      });
     } catch (Exception $e) {
       return response()->json("error", 400);
     }

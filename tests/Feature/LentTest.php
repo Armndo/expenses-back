@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Expense;
 use App\Models\Collection;
 use App\Models\Income;
 use App\Models\Setting;
@@ -340,4 +341,34 @@ it("does not move a loan or a shared expense past a collection that pays it", fu
   // The day of the collection still counts.
   $this->putJson("/lent/{$loan}", ["date" => "2026-11-05"])->assertOk();
   $this->putJson("/expenses/{$expense}", ["date" => "2026-11-05"])->assertOk();
+});
+
+it("converts a plain expense into a loan without changing any money", function () {
+  $expense = $this->postJson("/expenses", ["source_id" => $this->bank->id, "date" => "2026-10-10", "amount" => 900, "description" => "boletos",
+    "category_id" => $this->category->id])->json("id");
+  $before = ($this->month)("2026-10");
+
+  $loan = $this->postJson("/lent", ["from_expense_id" => $expense, "person" => "Ana"])->assertStatus(201)->json();
+  $after = ($this->month)("2026-10");
+
+  expect($loan)->toMatchArray(["person" => "Ana", "amount" => 900, "date" => "2026-10-10", "description" => "boletos",
+    "source_id" => $this->bank->id, "category_id" => $this->category->id])
+    ->and(Expense::find($expense))->toBeNull()
+    ->and([$after["spent"], $after["balance"], $after["bank"], $after["owed"]])->toBe([$before["spent"], $before["balance"], $before["bank"], 900]);
+});
+
+it("refuses to convert what would move money or is not a plain expense of the user", function () {
+  $make = fn(array $extra) => $this->postJson("/expenses",
+    array_merge(["source_id" => $this->bank->id, "date" => "2026-10-10", "amount" => 900], $extra))->json("id");
+
+  foreach ([["instalments" => 3], ["next" => true], ["amount" => -5], ["recurs_every" => 1], ["shares" => [["person" => "Ana", "amount" => 100]]]] as $extra) {
+    $status = $this->postJson("/lent", ["from_expense_id" => $make($extra), "person" => "Ana"])->status();
+    expect([array_key_first($extra), $status])->toBe([array_key_first($extra), 400]);
+  }
+
+  $plain = $make([]);
+  $this->postJson("/lent", ["from_expense_id" => $plain])->assertStatus(400);
+  Passport::actingAs(User::factory()->create());
+  $this->postJson("/lent", ["from_expense_id" => $plain, "person" => "Ana"])->assertStatus(400);
+  expect(Expense::find($plain))->not->toBeNull();
 });
