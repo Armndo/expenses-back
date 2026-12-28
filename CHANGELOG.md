@@ -1,3 +1,13 @@
+## 0.16.0 (2026-12-27)
+
+### BREAKING CHANGE
+
+- the expenses key of GET /data is now sources.
+
+### Feat
+
+- **data**: rename expenses to sources and send the debts of the forms
+
 ## 0.15.0 (2026-12-14)
 
 ### Feat
