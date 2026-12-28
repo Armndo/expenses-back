@@ -33,7 +33,7 @@ class SearchController extends Controller
 {
   const PER_PAGE = 50;
 
-  const TYPES = ["expenses", "instalments", "recurring", "incomes", "transfers", "debts"];
+  const TYPES = ["expenses", "instalments", "recurring", "incomes", "transfers", "debts", "lent"];
 
   /** Lowercase text without the accents of Spanish, to compare with what is typed whatever the case or the accents. */
   const FOLD = "translate(lower(%s), 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunaeiouun')";
@@ -57,7 +57,7 @@ class SearchController extends Controller
       [...$bindings, ...$whereBindings, self::PER_PAGE, $offset],
     );
 
-    $debts = $this->debtState($user, $rows);
+    $debts = $this->debtState($user, $rows) + $this->lentState($user, $rows);
 
     return [
       "data" => array_map(fn($row) => $this->row($row, $debts), $rows),
@@ -173,7 +173,27 @@ class SearchController extends Controller
       from debts d join people pe on pe.id = d.person_id
       where d.user_id = ? and d.direction = 'owe'";
 
-    return ["$expenses union all $incomes union all $transfers union all $debts", [...$rateBindings, $user->id, $user->id, $user->id, $user->id, $user->id]];
+    // What is owed to the user: a loan bills like an expense of its account; the part of an expense takes its text and category and,
+    // like what was already lent, falls in the calendar month of its date.
+    $lent = "select 'lent', d.id::bigint, d.date, coalesce(d.description, e.description)::text, d.amount::numeric, null::numeric, d.currency::text,
+        c.id::bigint, c.name::text, c.alias::text, s.id::bigint, s.name::text, null::bigint, null::text, null::int, false, null::int, null::date, null::int, d.id::bigint, pe.name::text,
+        to_char(date_trunc('month', d.date - coalesce(s.cutoff, 0)), 'YYYY-MM'), null::text, 1::numeric,
+        {$text('d.description', 'e.description', 'c.name', 'c.alias', 's.name', 'pe.name', 'd.amount::text', "to_char(d.amount, 'FM999999990.00')")}
+      from debts d join people pe on pe.id = d.person_id left join expenses e on e.id = d.expense_id
+        left join sources s on s.id = d.source_id left join categories c on c.id = coalesce(d.category_id, e.category_id)
+      where d.user_id = ? and d.direction = 'lent'";
+
+    $collections = "select 'collection', k.id::bigint, k.date, k.description::text, k.amount::numeric, null::numeric, s.currency::text,
+        null::bigint, null::text, null::text, s.id::bigint, s.name::text, null::bigint, null::text, null::int, false, null::int, null::date, null::int, null::bigint, pe.name::text,
+        to_char(k.date, 'YYYY-MM'), null::text, 1::numeric,
+        {$text('k.description', 's.name', 'pe.name', 'k.amount::text', "to_char(k.amount, 'FM999999990.00')")}
+      from collections k join people pe on pe.id = k.person_id join sources s on s.id = k.source_id
+      where k.user_id = ?";
+
+    return [
+      "$expenses union all $incomes union all $transfers union all $debts union all $lent union all $collections",
+      [...$rateBindings, $user->id, $user->id, $user->id, $user->id, $user->id, $user->id, $user->id],
+    ];
   }
 
   /** The `where` of the filters over the records, and its bindings. */
@@ -189,6 +209,8 @@ class SearchController extends Controller
       "transfers" => "type = 'transfer'",
       // The debts and the expenses that pay them are one type.
       "debts" => "(type = 'debt' or (type = 'expense' and debt_id is not null))",
+      // What is owed to the user and what was collected of it.
+      "lent" => "type in ('lent', 'collection')",
     ];
 
     if (count($filters["types"]) < count(self::TYPES)) {
@@ -196,13 +218,13 @@ class SearchController extends Controller
     }
 
     if ($filters["category_id"] !== null) {
-      $where[] = "(type = 'expense' and category_id = ?)";
+      $where[] = "(type in ('expense', 'lent') and category_id = ?)";
       $bindings[] = $filters["category_id"];
     }
 
     foreach (["min" => ">=", "max" => "<="] as $key => $operator) {
       if ($filters[$key] !== null) {
-        $where[] = "(type not in ('expense', 'debt') or pesos is null or amount * pesos $operator ?)";
+        $where[] = "(type not in ('expense', 'debt', 'lent', 'collection') or pesos is null or amount * pesos $operator ?)";
         $bindings[] = $filters[$key];
       }
     }
@@ -243,6 +265,24 @@ class SearchController extends Controller
     return $state;
   }
 
+  /** `debtState()` for what is owed to the user, keyed apart from the debts by being other ids of the same table. */
+  private function lentState(User $user, array $rows): array {
+    $dates = array_map(fn($row) => substr((string) $row->date, 0, 10), array_filter($rows, fn($row) => $row->type === "lent"));
+
+    if ($dates === []) {
+      return [];
+    }
+
+    $latest = max(Carbon::now()->format("Y-m-d"), max($dates));
+    $state = [];
+
+    foreach ((new Summary($user))->lentAsOf(Carbon::parse($latest)->startOfMonth()->format("Y-m-d")) as $row) {
+      $state[$row["debt"]->id] = ["paid" => $row["paid"], "pending" => $row["pending"]];
+    }
+
+    return $state;
+  }
+
   /** A row of the query as the API shows it. */
   private function row(object $row, array $debts): array {
     $amount = (float) $row->amount;
@@ -274,7 +314,7 @@ class SearchController extends Controller
       "period_last" => $row->recurs_every !== null && $row->ends_on !== null
         ? Summary::recurringLastPeriod($row->cutoff === null ? null : (int) $row->cutoff, $row->date, (bool) $row->next, (int) $row->recurs_every, $row->ends_on)
         : $row->period_last,
-    ] + ($row->type === "debt" ? ["paid" => $debts[$row->id]["paid"] ?? 0.0, "pending" => $debts[$row->id]["pending"] ?? $amount] : []);
+    ] + (in_array($row->type, ["debt", "lent"], true) ? ["paid" => $debts[$row->id]["paid"] ?? 0.0, "pending" => $debts[$row->id]["pending"] ?? $amount] : []);
   }
 
   /** The same folding as `FOLD` in SQL (not `Str::ascii`, which would erase an emoji alias and leave nothing to search). */

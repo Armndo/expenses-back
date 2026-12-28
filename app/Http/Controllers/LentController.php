@@ -43,6 +43,31 @@ class LentController extends Controller
     $loan->delete();
   }
 
+  /** Gives up what is left of a loan or of a part of an expense, from `date` on (today by default). No money moves. */
+  public function forgive(Request $request, $lent_id) {
+    $record = User::find(Auth::user()->id)->lent()->find($lent_id);
+    $date = $request->input("date", now()->toDateString());
+
+    if (!$record || $record->forgiven !== null || $record->left() < 0.005
+      || !is_string($date) || preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $p) !== 1 || !checkdate((int) $p[2], (int) $p[3], (int) $p[1])) {
+      return response()->json("error", 400);
+    }
+
+    $record->forceFill(["forgiven" => $record->left(), "forgiven_on" => $date])->save();
+
+    return response()->json(["id" => $record->id, "forgiven" => $record->forgiven, "forgiven_on" => $date]);
+  }
+
+  public function unforgive($lent_id) {
+    $record = User::find(Auth::user()->id)->lent()->find($lent_id);
+
+    if (!$record || $record->forgiven === null) {
+      return response()->json("error", 400);
+    }
+
+    $record->forceFill(["forgiven" => null, "forgiven_on" => null])->save();
+  }
+
   private function save(Request $request, User $user, ?Debt $loan) {
     $value = fn(string $key) => $request->has($key) ? $request->input($key) : $loan?->{$key};
     $person = $request->input("person_id") !== null

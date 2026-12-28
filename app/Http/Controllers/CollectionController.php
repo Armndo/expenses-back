@@ -84,7 +84,7 @@ class CollectionController extends Controller
         $items = [];
 
         foreach ($records as $debt) {
-          $take = min($left, round(max(0.0, $debt->amount - $debt->collected()), 2));
+          $take = min($left, $debt->left());
 
           if ($take >= 0.005) {
             $items[] = ["debt_id" => $debt->id, "amount" => $take];

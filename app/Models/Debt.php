@@ -38,6 +38,8 @@ class Debt extends Model
     "expense_id",
     "source_id",
     "category_id",
+    "forgiven",
+    "forgiven_on",
     "items",
   ];
 
@@ -51,6 +53,7 @@ class Debt extends Model
   protected $casts = [
     "amount" => "float",
     "parts" => "integer",
+    "forgiven" => "float",
   ];
 
   public $timestamps = true;
@@ -91,6 +94,11 @@ class Debt extends Model
 
   public function collected(): float {
     return round((float) $this->items()->sum("amount"), 2);
+  }
+
+  /** What is still to be collected, counting every collection and what was forgiven. */
+  public function left(): float {
+    return round(max(0.0, $this->amount - $this->collected() - ($this->forgiven ?? 0.0)), 2);
   }
 
   /** The expenses that pay it. */

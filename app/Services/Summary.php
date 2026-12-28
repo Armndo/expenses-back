@@ -337,7 +337,7 @@ class Summary
   }
 
   /** @return array<int, array{debt: Debt, paid: float, pending: float}> */
-  private function lentAsOf(string $start): array {
+  public function lentAsOf(string $start): array {
     $end = Carbon::parse($start)->endOfMonth()->toDateString();
 
     return ($this->lentRecords ??= $this->user->lent()->with("items.collection")->orderByDesc("date")->orderByDesc("id")->get())
@@ -345,7 +345,10 @@ class Summary
     ->map(function (Debt $debt) use ($end) {
       $paid = round($debt->items->filter(fn($item) => substr((string) $item->collection->date, 0, 10) <= $end)->sum("amount"), 2);
 
-      return ["debt" => $debt, "paid" => $paid, "pending" => round(max(0.0, $debt->amount - $paid), 2)];
+      // What was forgiven is not owed from its date on; the months before keep showing it.
+      $forgiven = $debt->forgiven !== null && substr((string) $debt->forgiven_on, 0, 10) <= $end ? $debt->forgiven : 0.0;
+
+      return ["debt" => $debt, "paid" => $paid, "pending" => round(max(0.0, $debt->amount - $paid - $forgiven), 2)];
     })
     ->values()->all();
   }
@@ -360,11 +363,12 @@ class Summary
 
     return collect($this->lentAsOf($start))
     ->filter(fn($row) => substr((string) $row["debt"]->date, 0, 10) >= $month->toDateString() || $row["pending"] >= 0.005
+      || ($row["debt"]->forgiven_on !== null && Carbon::parse($row["debt"]->forgiven_on)->isSameMonth($month, true))
       || $row["debt"]->items->contains(fn($item) => Carbon::parse($item->collection->date)->isSameMonth($month, true)))
     ->map(function ($row) {
       $debt = $row["debt"];
       $total = round($debt->items->sum("amount"), 2);
-      $left = round(max(0.0, $debt->amount - $total), 2);
+      $left = round(max(0.0, $debt->amount - $total - ($debt->forgiven ?? 0.0)), 2);
       $payments = $debt->items->sortBy(fn($item) => [(string) $item->collection->date, $item->id])->values()->map(fn($item) => [
         "collection_id" => $item->collection_id,
         "date" => $item->collection->date,
@@ -372,7 +376,7 @@ class Summary
         "source_id" => $item->collection->source_id,
       ])->all();
 
-      return $debt->only(["id", "person", "person_id", "amount", "parts", "date", "description", "source_id", "category_id", "expense_id"]) + [
+      return $debt->only(["id", "person", "person_id", "amount", "parts", "date", "description", "source_id", "category_id", "expense_id", "forgiven", "forgiven_on"]) + [
         "paid" => $row["paid"],
         "pending" => $row["pending"],
         "total_paid" => $total,

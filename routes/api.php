@@ -47,6 +47,8 @@ Route::middleware("auth:api")->group(function() {
     Route::post("lent", "store");
     Route::put("lent/{lent_id}", "update");
     Route::delete("lent/{lent_id}", "destroy");
+    Route::post("lent/{lent_id}/forgive", "forgive");
+    Route::delete("lent/{lent_id}/forgive", "unforgive");
   });
 
   Route::controller(CollectionController::class)->group(function() {
