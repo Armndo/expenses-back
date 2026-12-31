@@ -1,3 +1,9 @@
+## 0.17.1 (2026-12-30)
+
+### Perf
+
+- **summary**: ask what every month bills in one query for the history
+
 ## 0.17.0 (2026-12-28)
 
 ### BREAKING CHANGE
