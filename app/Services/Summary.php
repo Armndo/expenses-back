@@ -60,9 +60,14 @@ class Summary
    * calendar month).
    */
   public static function period(string $start): array {
+    return self::periodOfMonth("'$start'::date");
+  }
+
+  /** `period()` with the month as SQL: a date literal, or a column when a query goes over several months. */
+  private static function periodOfMonth(string $month): array {
     return [
-      "date(date_trunc('month', '$start'::date)::date + coalesce(sources.cutoff, 0))",
-      "date(date_trunc('month', '$start'::date)::date + interval '1 month') - 1 + coalesce(sources.cutoff, 0)",
+      "date(date_trunc('month', $month)::date + coalesce(sources.cutoff, 0))",
+      "date(date_trunc('month', $month)::date + interval '1 month') - 1 + coalesce(sources.cutoff, 0)",
     ];
   }
 
@@ -79,11 +84,16 @@ class Summary
    * months from the first period is a multiple of `recurs_every` and the charge is not after `ends_on`.
    */
   public static function billedIn($query, string $start) {
-    [$periodStart, $periodEnd] = self::period($start);
+    return self::billedInMonth($query, "'$start'::date");
+  }
+
+  /** `billedIn()` with the month as SQL: a date literal, or a column when a query goes over several months. */
+  private static function billedInMonth($query, string $month) {
+    [$periodStart, $periodEnd] = self::periodOfMonth($month);
     $effective = "case expenses.next when true then date(expenses.date + interval '1 month') else expenses.date end";
     // Months from the period of the first charge to the one starting at `$start` (negative before it).
     $first = "(($effective) - coalesce(sources.cutoff, 0))";
-    $distance = "((extract(year from '$start'::date) * 12 + extract(month from '$start'::date) - extract(year from $first) * 12 - extract(month from $first))::int)";
+    $distance = "((extract(year from $month) * 12 + extract(month from $month) - extract(year from $first) * 12 - extract(month from $first))::int)";
 
     return $query->where(function ($q) use ($periodStart, $periodEnd, $effective, $distance) {
       $q->where(function ($q) use ($periodStart, $periodEnd, $effective) {
@@ -826,12 +836,51 @@ class Summary
     }
 
     $months = [];
+    $this->preloadBilled($from->format("Y-m-d"), $to->format("Y-m-d"));
 
     for ($m = $from->copy(); $m->lte($to); $m->addMonth()) {
       $months[] = ["month" => $m->format("Y-m-d")] + $this->totals($m->format("Y-m-d"));
     }
 
     return $this->projectBudget($months);
+  }
+
+  /**
+   * Asks at once, for every month from `$first` to `$last`, what `spentBySource()`, `recurringBilledBySource()` and
+   * `debtPaymentsBySource()` would ask month by month, and leaves it where they look for it.
+   */
+  private function preloadBilled(string $first, string $last): void {
+    for ($m = Carbon::parse($first); $m->lte(Carbon::parse($last)); $m->addMonth()) {
+      $month = $m->format("Y-m-d");
+      $this->spent[$month] = $this->recurringBilled[$month] = $this->debtPaid[$month] = [];
+    }
+
+    $query = Expense::query()
+    ->join("sources", "sources.id", "expenses.source_id")
+    ->where("sources.user_id", $this->user->id)
+    ->crossJoin(DB::raw("(select generate_series('$first'::date, '$last'::date, interval '1 month')::date as month) as months"));
+
+    $rows = self::billedInMonth($query, "months.month")
+    ->selectRaw("to_char(months.month, 'YYYY-MM-DD') as month, expenses.source_id as source_id,
+      sum(case when expenses.instalments is null then expenses.amount::numeric else round(expenses.amount::numeric / expenses.instalments, 2) end) as spent,
+      sum(expenses.amount::numeric) filter (where expenses.recurs_every is not null) as recurring,
+      sum(expenses.amount::numeric) filter (where expenses.debt_id is not null) as paid")
+    ->groupBy("months.month", "expenses.source_id")
+    ->toBase()
+    ->get();
+
+    foreach ($rows as $row) {
+      $this->spent[$row->month][$row->source_id] = $row->spent;
+
+      // Like the queries of one month, a source with none of them is not in the array.
+      if ($row->recurring !== null) {
+        $this->recurringBilled[$row->month][$row->source_id] = $row->recurring;
+      }
+
+      if ($row->paid !== null) {
+        $this->debtPaid[$row->month][$row->source_id] = $row->paid;
+      }
+    }
   }
 
   /**
